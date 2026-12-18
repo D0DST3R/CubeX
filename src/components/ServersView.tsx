@@ -15,6 +15,7 @@ import type {
 import { CoverPicker } from "./CoverPicker";
 import { ServerPanel } from "./ServerPanel";
 import { resolveCoverUrl } from "../utils/covers";
+import { useLang } from "../i18n";
 
 interface Props {
   onNotify: (msg: string, isError?: boolean) => void;
@@ -30,6 +31,7 @@ const CORES: { id: ServerCore; label: string }[] = [
 ];
 
 export function ServersView({ onNotify }: Props) {
+  const { tr } = useLang();
   const [servers, setServers] = useState<ServerConfig[]>([]);
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [activeServerId, setActiveServerId] = useState<string | null>(null);
@@ -183,11 +185,11 @@ export function ServersView({ onNotify }: Props) {
       await loadServers();
 
       setSetupServerId(created.id);
-      setSetupLogs([`Создание сервера «${created.name}»...`]);
+      setSetupLogs([tr(`Создание сервера «${created.name}»...`, `Creating server "${created.name}"...`)]);
       try {
         await api.setupServerCore(created.id);
         await loadServers();
-        onNotify(`Сервер «${created.name}» готов`);
+        onNotify(tr(`Сервер «${created.name}» готов`, `Server "${created.name}" is ready`));
         setSetupServerId(null);
         setActiveServerId(created.id);
       } catch (err) {
@@ -204,7 +206,7 @@ export function ServersView({ onNotify }: Props) {
       await api.removeServer(srv.id);
       setConfirmDelete(null);
       await loadServers();
-      onNotify(`Сервер «${srv.name}» удалён`);
+      onNotify(tr(`Сервер «${srv.name}» удалён`, `Server "${srv.name}" deleted`));
     } catch (e) {
       onNotify(String(e), true);
     }
@@ -241,26 +243,29 @@ export function ServersView({ onNotify }: Props) {
     <div className="view-container">
       <div className="view-header">
         <div>
-          <h1>Сервера</h1>
+          <h1>{tr("Сервера", "Servers")}</h1>
         </div>
         <button className="btn primary" onClick={() => setShowCreate(true)}>
           <Plus size={16} />
-          Создать сервер
+          {tr("Создать сервер", "Create server")}
         </button>
       </div>
 
       {loading ? (
-        <div className="empty-state">Загрузка серверов...</div>
+        <div className="empty-state">{tr("Загрузка серверов...", "Loading servers...")}</div>
       ) : servers.length === 0 ? (
         <div className="empty-state">
           <Server size={42} className="empty-icon" />
-          <h2>Серверов пока нет</h2>
+          <h2>{tr("Серверов пока нет", "No servers yet")}</h2>
           <p className="muted">
-            Создайте свой локальный сервер: выберите ядро, версию, выделите ресурсы и управляйте им как на хостинге.
+            {tr(
+              "Создайте свой локальный сервер: выберите ядро, версию, выделите ресурсы и управляйте им как на хостинге.",
+              "Create your own local server: choose a core, version, allocate resources, and manage it like a hosting panel."
+            )}
           </p>
           <button className="btn primary" onClick={() => setShowCreate(true)}>
             <Plus size={16} />
-            Создать первый сервер
+            {tr("Создать первый сервер", "Create first server")}
           </button>
         </div>
       ) : (
@@ -283,7 +288,7 @@ export function ServersView({ onNotify }: Props) {
                   <span className="square-ver" title={srv.name}>
                     {srv.name}
                   </span>
-                  {isRunning && <span className="running-tag">Работает</span>}
+                  {isRunning && <span className="running-tag">{tr("Работает", "Running")}</span>}
                 </div>
 
                 <div className="square-spacer" />
@@ -294,12 +299,12 @@ export function ServersView({ onNotify }: Props) {
                     onClick={() => setActiveServerId(srv.id)}
                   >
                     <Settings2 size={15} />
-                    Панель
+                    {tr("Панель", "Panel")}
                   </button>
                   <button
                     className="btn icon-btn danger"
                     disabled={isRunning}
-                    title="Удалить сервер"
+                    title={tr("Удалить сервер", "Delete server")}
                     onClick={() => setConfirmDelete(srv)}
                   >
                     <Trash2 size={15} />
@@ -316,7 +321,7 @@ export function ServersView({ onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card">
               <div className="modal-header">
-                <h2>Новый локальный сервер</h2>
+                <h2>{tr("Новый локальный сервер", "New local server")}</h2>
                 <button className="btn icon-btn" onClick={() => setShowCreate(false)}>
                   <X size={16} />
                 </button>
@@ -325,17 +330,17 @@ export function ServersView({ onNotify }: Props) {
               <form className="modal-body" onSubmit={handleCreate}>
                 <div className="row-2">
                   <div className="field">
-                    <label>Название сервера</label>
+                    <label>{tr("Название сервера", "Server name")}</label>
                     <input
                       type="text"
                       required
-                      placeholder="Мой сервер"
+                      placeholder={tr("Мой сервер", "My Server")}
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                     />
                   </div>
                   <div className="field">
-                    <label>Порт</label>
+                    <label>{tr("Порт", "Port")}</label>
                     <input
                       type="number"
                       className="num"
@@ -346,7 +351,7 @@ export function ServersView({ onNotify }: Props) {
                 </div>
 
                 <div className="field">
-                  <label>Ядро / загрузчик</label>
+                  <label>{tr("Ядро / загрузчик", "Core / loader")}</label>
                   <div className="loader-chips">
                     {CORES.map((c) => (
                       <button
@@ -363,7 +368,7 @@ export function ServersView({ onNotify }: Props) {
 
                 <div className="row-2">
                   <div className="field">
-                    <label>Версия Minecraft</label>
+                    <label>{tr("Версия Minecraft", "Minecraft version")}</label>
                     <select
                       className="styled-select"
                       value={mcVersion}
@@ -383,7 +388,7 @@ export function ServersView({ onNotify }: Props) {
 
                   {core !== "vanilla" && (
                     <div className="field">
-                      <label>Версия ядра ({core})</label>
+                      <label>{tr(`Версия ядра (${core})`, `Core version (${core})`)}</label>
                       <select
                         className="styled-select"
                         disabled={loadingCoreVersions || coreVersions.length === 0}
@@ -391,14 +396,14 @@ export function ServersView({ onNotify }: Props) {
                         onChange={(e) => setCoreVersion(e.target.value)}
                       >
                         {loadingCoreVersions ? (
-                          <option value="">Загрузка сборок...</option>
+                          <option value="">{tr("Загрузка сборок...", "Loading builds...")}</option>
                         ) : coreVersions.length === 0 ? (
-                          <option value="">Нет сборок для {mcVersion}</option>
+                          <option value="">{tr(`Нет сборок для ${mcVersion}`, `No builds for ${mcVersion}`)}</option>
                         ) : (
                           coreVersions.map((cv) => (
                             <option key={cv.version} value={cv.version}>
                               {cv.version}
-                              {cv.stable ? " (рекомендуемая)" : ""}
+                              {cv.stable ? tr(" (рекомендуемая)", " (recommended)") : ""}
                             </option>
                           ))
                         )}
@@ -408,12 +413,12 @@ export function ServersView({ onNotify }: Props) {
                 </div>
 
                 <div className="custom-box">
-                  <div className="group-title">Выделение ресурсов</div>
+                  <div className="group-title">{tr("Выделение ресурсов", "Resource allocation")}</div>
 
                   <div className="setting-row">
                     <div className="setting-meta">
-                      <div className="setting-label">ОЗУ (RAM)</div>
-                      <div className="setting-hint num">На ПК: {totalRamGb} ГБ</div>
+                      <div className="setting-label">{tr("ОЗУ (RAM)", "RAM")}</div>
+                      <div className="setting-hint num">{tr(`На ПК: ${totalRamGb} ГБ`, `System: ${totalRamGb} GB`)}</div>
                     </div>
                     <div className="setting-control range-control">
                       <input
@@ -427,15 +432,15 @@ export function ServersView({ onNotify }: Props) {
                           setMemoryMb(Math.round(Number(e.target.value) * 1024))
                         }
                       />
-                      <span className="value-badge num">{memGb} ГБ</span>
+                      <span className="value-badge num">{memGb} {tr("ГБ", "GB")}</span>
                     </div>
                   </div>
 
                   <div className="setting-row">
                     <div className="setting-meta">
-                      <div className="setting-label">Процессор (CPU)</div>
+                      <div className="setting-label">{tr("Процессор (CPU)", "Processor (CPU)")}</div>
                       <div className="setting-hint num">
-                        Потоков на ПК: {specs.cpuThreads}
+                        {tr(`Потоков на ПК: ${specs.cpuThreads}`, `System threads: ${specs.cpuThreads}`)}
                       </div>
                     </div>
                     <div className="setting-control range-control">
@@ -448,13 +453,13 @@ export function ServersView({ onNotify }: Props) {
                         value={cpuThreads}
                         onChange={(e) => setCpuThreads(Number(e.target.value))}
                       />
-                      <span className="value-badge num">{cpuThreads} пот.</span>
+                      <span className="value-badge num">{cpuThreads} {tr("пот.", "thr.")}</span>
                     </div>
                   </div>
 
                   <div className="setting-row">
                     <div className="setting-meta">
-                      <div className="setting-label">Видеокарта (GPU)</div>
+                      <div className="setting-label">{tr("Видеокарта (GPU)", "Graphics (GPU)")}</div>
                       <div className="setting-hint">{specs.gpuName}</div>
                     </div>
                     <div className="setting-control">
@@ -464,14 +469,14 @@ export function ServersView({ onNotify }: Props) {
                           className={`seg-btn ${gpuMode === "none" ? "active" : ""}`}
                           onClick={() => setGpuMode("none")}
                         >
-                          Только консоль
+                          {tr("Только консоль", "Console only")}
                         </button>
                         <button
                           type="button"
                           className={`seg-btn ${gpuMode === "dedicated" ? "active" : ""}`}
                           onClick={() => setGpuMode("dedicated")}
                         >
-                          Разрешить
+                          {tr("Разрешить", "Allow")}
                         </button>
                       </div>
                     </div>
@@ -479,9 +484,9 @@ export function ServersView({ onNotify }: Props) {
 
                   <div className="setting-row">
                     <div className="setting-meta">
-                      <div className="setting-label">Место на диске</div>
+                      <div className="setting-label">{tr("Место на диске", "Disk space")}</div>
                       <div className="setting-hint num">
-                        Свободно: {specs.freeDiskGb} ГБ
+                        {tr(`Свободно: ${specs.freeDiskGb} ГБ`, `Free: ${specs.freeDiskGb} GB`)}
                       </div>
                     </div>
                     <div className="setting-control range-control">
@@ -494,7 +499,7 @@ export function ServersView({ onNotify }: Props) {
                         value={Math.min(diskLimitGb, maxDiskGb)}
                         onChange={(e) => setDiskLimitGb(Number(e.target.value))}
                       />
-                      <span className="value-badge num">{diskLimitGb} ГБ</span>
+                      <span className="value-badge num">{diskLimitGb} {tr("ГБ", "GB")}</span>
                     </div>
                   </div>
                 </div>
@@ -510,13 +515,13 @@ export function ServersView({ onNotify }: Props) {
                 />
 
                 <div className="field">
-                  <label>Папка сервера (необязательно)</label>
+                  <label>{tr("Папка сервера (необязательно)", "Server folder (optional)")}</label>
                   <div className="input-with-btn">
                     <input
                       type="text"
                       readOnly
                       className="mono"
-                      placeholder="По умолчанию в папке CubeX"
+                      placeholder={tr("По умолчанию в папке CubeX", "Default inside CubeX folder")}
                       value={customDir}
                     />
                     <button
@@ -529,7 +534,7 @@ export function ServersView({ onNotify }: Props) {
                         }
                       }}
                     >
-                      Выбрать
+                      {tr("Выбрать", "Browse")}
                     </button>
                     {customDir && (
                       <button
@@ -537,7 +542,7 @@ export function ServersView({ onNotify }: Props) {
                         className="btn"
                         onClick={() => updateDiskForPath("")}
                       >
-                        Сбросить
+                        {tr("Сбросить", "Reset")}
                       </button>
                     )}
                   </div>
@@ -545,9 +550,9 @@ export function ServersView({ onNotify }: Props) {
 
                 <label className="switch-card" style={{ cursor: "pointer" }}>
                   <div>
-                    <div className="switch-title">Принять правила Minecraft (EULA)</div>
+                    <div className="switch-title">{tr("Принять правила Minecraft (EULA)", "Accept Minecraft EULA")}</div>
                     <div className="muted small">
-                      Обязательно для запуска сервера
+                      {tr("Обязательно для запуска сервера", "Required to start the server")}
                     </div>
                   </div>
                   <label className="switch">
@@ -566,10 +571,10 @@ export function ServersView({ onNotify }: Props) {
                     className="btn"
                     onClick={() => setShowCreate(false)}
                   >
-                    Отмена
+                    {tr("Отмена", "Cancel")}
                   </button>
                   <button type="submit" className="btn primary" disabled={!eulaAccepted}>
-                    Создать сервер
+                    {tr("Создать сервер", "Create server")}
                   </button>
                 </div>
               </form>
@@ -583,7 +588,7 @@ export function ServersView({ onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card download-modal">
               <div className="modal-header">
-                <h2>Установка ядра сервера</h2>
+                <h2>{tr("Установка ядра сервера", "Installing server core")}</h2>
               </div>
               <div className="modal-body">
                 <div className="download-log-box mono">
@@ -605,7 +610,7 @@ export function ServersView({ onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card download-modal">
               <div className="modal-header">
-                <h2>Удалить сервер?</h2>
+                <h2>{tr("Удалить сервер?", "Delete server?")}</h2>
                 <button
                   className="btn icon-btn"
                   onClick={() => setConfirmDelete(null)}
@@ -615,8 +620,9 @@ export function ServersView({ onNotify }: Props) {
               </div>
               <div className="modal-body">
                 <p>
-                  Вы действительно хотите удалить сервер{" "}
-                  <strong>«{confirmDelete.name}»</strong> и все его миры?
+                  {tr("Вы действительно хотите удалить сервер", "Are you sure you want to delete server")}{" "}
+                  <strong>{tr(`«${confirmDelete.name}»`, `"${confirmDelete.name}"`)}</strong>{" "}
+                  {tr("и все его миры?", "and all of its worlds?")}
                 </p>
                 <div className="modal-footer">
                   <button
@@ -624,14 +630,14 @@ export function ServersView({ onNotify }: Props) {
                     className="btn"
                     onClick={() => setConfirmDelete(null)}
                   >
-                    Отмена
+                    {tr("Отмена", "Cancel")}
                   </button>
                   <button
                     type="button"
                     className="btn primary"
                     onClick={() => handleDelete(confirmDelete)}
                   >
-                    Удалить
+                    {tr("Удалить", "Delete")}
                   </button>
                 </div>
               </div>

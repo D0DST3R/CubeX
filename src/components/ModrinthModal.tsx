@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, Package, Search, Trash2, X } from "lucide-react";
 import { api } from "../api";
+import { useLang } from "../i18n";
 import type { Instance, InstalledFile, ModrinthHit } from "../types";
 import { useFileDrop } from "../utils/useDragDrop";
 
@@ -25,6 +26,7 @@ function formatBytes(b: number): string {
 }
 
 export function ModrinthModal({ instance, onClose, onNotify }: Props) {
+  const { tr } = useLang();
   const [tab, setTab] = useState<ModalTab>(
     instance.loader === "vanilla" ? "resourcepack" : "mod"
   );
@@ -157,7 +159,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
         ? await api.curseforgeInstall(instance.id, hit.projectId, pt)
         : await api.modrinthInstall(instance.id, hit.projectId, pt);
       setInstalledIds((prev) => [...prev, hit.projectId]);
-      onNotify(`Установлено: ${filename}`);
+      onNotify(tr(`Установлено: ${filename}`, `Installed: ${filename}`));
     } catch (e) {
       onNotify(String(e), true);
     } finally {
@@ -172,7 +174,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
     try {
       await api.deleteInstanceContent(instance.id, type, filename);
       await loadInstalled();
-      onNotify(`Удалено: ${filename}`);
+      onNotify(tr(`Удалено: ${filename}`, `Deleted: ${filename}`));
     } catch (e) {
       onNotify(String(e), true);
     }
@@ -188,7 +190,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
         )}
         <div className="modal-header">
           <div>
-            <h2>Контент: {instance.name}</h2>
+            <h2>{tr("Контент", "Content")}: {instance.name}</h2>
             <span className="muted small num">
               {instance.mcVersion} · {instance.loader}
             </span>
@@ -206,28 +208,28 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                 className={`seg-btn ${tab === "mod" ? "active" : ""}`}
                 onClick={() => setTab("mod")}
               >
-                Моды
+                {tr("Моды", "Mods")}
               </button>
               <button
                 type="button"
                 className={`seg-btn ${tab === "resourcepack" ? "active" : ""}`}
                 onClick={() => setTab("resourcepack")}
               >
-                Ресурспаки
+                {tr("Ресурспаки", "Resource Packs")}
               </button>
               <button
                 type="button"
                 className={`seg-btn ${tab === "shader" ? "active" : ""}`}
                 onClick={() => setTab("shader")}
               >
-                Шейдеры
+                {tr("Шейдеры", "Shaders")}
               </button>
               <button
                 type="button"
                 className={`seg-btn ${tab === "installed" ? "active" : ""}`}
                 onClick={() => setTab("installed")}
               >
-                Установлено
+                {tr("Установлено", "Installed")}
               </button>
             </div>
 
@@ -260,13 +262,15 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                   type="text"
                   placeholder={
                     tab === "mod"
-                      ? "Поиск модов на Modrinth..."
-                      : "Поиск ресурспаков на Modrinth..."
+                      ? tr("Поиск модов...", "Search mods...")
+                      : tab === "shader"
+                        ? tr("Поиск шейдеров...", "Search shaders...")
+                        : tr("Поиск ресурспаков...", "Search resource packs...")
                   }
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                 />
-                <button type="submit" className="btn icon-btn" title="Искать">
+                <button type="submit" className="btn icon-btn" title={tr("Искать", "Search")}>
                   <Search size={16} />
                 </button>
               </form>
@@ -276,14 +280,14 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
 
           {tab === "mod" && instance.loader === "vanilla" && (
             <div className="modrinth-notice">
-              Для установки модов создайте сборку с загрузчиком (Fabric, Forge, NeoForge или Quilt). На Vanilla работают только ресурспаки.
+              {tr("Для установки модов создайте сборку с загрузчиком (Fabric, Forge, NeoForge или Quilt). На Vanilla работают только ресурспаки.", "Create an instance with a mod loader (Fabric, Forge, NeoForge, or Quilt) to install mods. Vanilla supports resource packs and shaders only.")}
             </div>
           )}
 
           {tab === "installed" ? (
             <div className="installed-lists">
               <div className="view-header">
-                <div className="group-title">Моды ({installedMods.length})</div>
+                <div className="group-title">{tr("Моды", "Mods")} ({installedMods.length})</div>
                 {instance.loader !== "vanilla" && installedMods.length > 0 && (
                   <button
                     type="button"
@@ -296,8 +300,8 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                         await loadInstalled();
                         onNotify(
                           count > 0
-                            ? `Обновлено модов: ${count}`
-                            : "Все моды уже актуальной версии"
+                            ? tr(`Обновлено модов: ${count}`, `Updated mods: ${count}`)
+                            : tr("Все моды уже актуальной версии", "All mods are up to date")
                         );
                       } catch (e) {
                         onNotify(String(e), true);
@@ -306,12 +310,12 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                       }
                     }}
                   >
-                    {updatingMods ? "Проверка..." : "Обновить моды"}
+                    {updatingMods ? tr("Проверка...", "Checking...") : tr("Обновить моды", "Update mods")}
                   </button>
                 )}
               </div>
               {installedMods.length === 0 ? (
-                <p className="muted small">Нет установленных модов</p>
+                <p className="muted small">{tr("Нет установленных модов", "No mods installed")}</p>
               ) : (
                 <div className="installed-items">
                   {installedMods.map((f) => (
@@ -335,10 +339,10 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
               )}
 
               <div className="group-title" style={{ marginTop: 12 }}>
-                Ресурспаки ({installedPacks.length})
+                {tr("Ресурспаки", "Resource Packs")} ({installedPacks.length})
               </div>
               {installedPacks.length === 0 ? (
-                <p className="muted small">Нет установленных ресурспаков</p>
+                <p className="muted small">{tr("Нет установленных ресурспаков", "No resource packs installed")}</p>
               ) : (
                 <div className="installed-items">
                   {installedPacks.map((f) => (
@@ -364,10 +368,10 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
               )}
 
               <div className="group-title" style={{ marginTop: 12 }}>
-                Шейдеры ({installedShaders.length})
+                {tr("Шейдеры", "Shaders")} ({installedShaders.length})
               </div>
               {installedShaders.length === 0 ? (
-                <p className="muted small">Нет установленных шейдеров</p>
+                <p className="muted small">{tr("Нет установленных шейдеров", "No shaders installed")}</p>
               ) : (
                 <div className="installed-items">
                   {installedShaders.map((f) => (
@@ -393,9 +397,9 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
               )}
             </div>
           ) : searching ? (
-            <div className="modrinth-empty muted">Поиск на Modrinth...</div>
+            <div className="modrinth-empty muted">{tr("Поиск...", "Searching...")}</div>
           ) : hits.length === 0 ? (
-            <div className="modrinth-empty muted">Ничего не найдено</div>
+            <div className="modrinth-empty muted">{tr("Ничего не найдено", "Nothing found")}</div>
           ) : (
             <div className="modrinth-list">
               {hits.map((hit) => {
@@ -413,7 +417,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                     <div className="modrinth-info">
                       <div className="modrinth-title">
                         <span>{hit.title}</span>
-                        <span className="muted small">от {hit.author}</span>
+                        <span className="muted small">{tr("от", "by")} {hit.author}</span>
                       </div>
                       <div className="modrinth-desc">{hit.description}</div>
                     </div>
@@ -432,10 +436,10 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                       >
                         <Download size={14} />
                         {isInstalling
-                          ? "Загрузка..."
+                          ? tr("Загрузка...", "Downloading...")
                           : isDone
-                            ? "Установлено"
-                            : "Установить"}
+                            ? tr("Установлено", "Installed")
+                            : tr("Установить", "Install")}
                       </button>
                     </div>
                   </div>

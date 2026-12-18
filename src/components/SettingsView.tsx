@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, RefreshCw, Save } from "lucide-react";
+import { FolderOpen, Save } from "lucide-react";
 import { api } from "../api";
-import { getDict } from "../i18n";
-import type { JavaInstallation, LauncherConfig, UpdateCheckResult } from "../types";
+import { getDict, useLang } from "../i18n";
+import type { JavaInstallation, LauncherConfig } from "../types";
 import { OptionsEditor } from "./OptionsEditor";
 
 interface Props {
@@ -16,9 +16,7 @@ interface Props {
 export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: Props) {
   const [draft, setDraft] = useState<LauncherConfig>(config);
   const [javas, setJavas] = useState<JavaInstallation[]>([]);
-  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
-  const [checkingUpdate, setCheckingUpdate] = useState(false);
-  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const { tr } = useLang();
   const t = getDict(draft.language);
 
   useEffect(() => {
@@ -76,68 +74,6 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
       </div>
 
       <section className="settings-section">
-        <div className="group-title">{t.updatesSection}</div>
-        <div className="setting-row">
-          <div className="setting-meta">
-            <div className="setting-label">
-              {t.currentVersion}: <span className="num">v{updateInfo?.currentVersion ?? "0.1.0"}</span>
-            </div>
-            <div className="setting-hint">
-              {updateInfo
-                ? updateInfo.hasUpdate
-                  ? `${t.updateAvailable}: v${updateInfo.latestVersion}`
-                  : t.upToDate
-                : "GitHub: D0DST3R/CubeX"}
-            </div>
-          </div>
-          <div className="setting-control">
-            <button
-              type="button"
-              className="btn"
-              disabled={checkingUpdate}
-              onClick={async () => {
-                setCheckingUpdate(true);
-                try {
-                  const res = await api.checkAppUpdate();
-                  setUpdateInfo(res);
-                  if (!res.hasUpdate) onNotify(t.upToDate);
-                } catch (err) {
-                  onNotify(String(err), true);
-                } finally {
-                  setCheckingUpdate(false);
-                }
-              }}
-            >
-              <RefreshCw size={15} />
-              {checkingUpdate ? t.checkingUpdates : t.checkUpdates}
-            </button>
-            {updateInfo?.hasUpdate && updateInfo.downloadUrl && updateInfo.assetName && (
-              <button
-                type="button"
-                className="btn primary"
-                disabled={installingUpdate}
-                onClick={async () => {
-                  setInstallingUpdate(true);
-                  try {
-                    await api.installAppUpdate(
-                      updateInfo.downloadUrl!,
-                      updateInfo.assetName!
-                    );
-                  } catch (err) {
-                    onNotify(String(err), true);
-                  } finally {
-                    setInstallingUpdate(false);
-                  }
-                }}
-              >
-                {installingUpdate ? t.downloadingUpdate : t.installUpdate}
-              </button>
-            )}
-          </div>
-        </div>
-      </section>
-
-      <section className="settings-section">
         <div className="group-title">{t.systemSection}</div>
 
         <div className="setting-row">
@@ -167,8 +103,8 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
 
         <div className="setting-row">
           <div className="setting-meta">
-            <div className="setting-label">Папка сборок по умолчанию</div>
-            <div className="setting-hint">Куда сохраняются новые сборки</div>
+            <div className="setting-label">{tr("Папка сборок по умолчанию", "Default instances folder")}</div>
+            <div className="setting-hint">{tr("Куда сохраняются новые сборки", "Where new instances are stored")}</div>
           </div>
           <div className="setting-control wide">
             <div className="input-with-btn">
@@ -182,7 +118,7 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
                 type="button"
                 className="btn icon-btn"
                 onClick={pickInstancesDir}
-                title="Выбрать папку"
+                title={tr("Выбрать папку", "Choose folder")}
               >
                 <FolderOpen size={16} />
               </button>
@@ -192,9 +128,9 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
 
         <div className="setting-row">
           <div className="setting-meta">
-            <div className="setting-label">Выделение памяти (ОЗУ)</div>
+            <div className="setting-label">{tr("Выделение памяти (ОЗУ)", "Memory allocation (RAM)")}</div>
             <div className="setting-hint num">
-              Доступно на компьютере: {totalRamGb} ГБ (рекомендуется 4 ГБ)
+              {tr(`Доступно на компьютере: ${totalRamGb} ГБ (рекомендуется 4 ГБ)`, `System RAM: ${totalRamGb} GB (4 GB recommended)`)}
             </div>
           </div>
           <div className="setting-control range-control">
@@ -210,14 +146,14 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
                 setDraft({ ...draft, memoryMb: Math.round(Number(e.target.value) * 1024) })
               }
             />
-            <span className="value-badge num">{memGb} ГБ</span>
+            <span className="value-badge num">{memGb} {tr("ГБ", "GB")}</span>
           </div>
         </div>
 
         <div className="setting-row">
           <div className="setting-meta">
-            <div className="setting-label">Версия Java</div>
-            <div className="setting-hint">Выберите установленную Java или путь к javaw.exe</div>
+            <div className="setting-label">{tr("Версия Java", "Java version")}</div>
+            <div className="setting-hint">{tr("Выберите установленную Java или путь к javaw.exe", "Select installed Java or path to javaw.exe")}</div>
           </div>
           <div className="setting-control wide stack-sm">
             <select
@@ -227,7 +163,7 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
                 setDraft({ ...draft, javaPath: e.target.value || null })
               }
             >
-              <option value="">Автоматический выбор</option>
+              <option value="">{tr("Автоматический выбор", "Automatic")}</option>
               {javas.map((j) => (
                 <option key={j.path} value={j.path}>
                   Java {j.major} ({j.version})
@@ -238,14 +174,14 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
               <input
                 type="text"
                 className="mono"
-                placeholder="Путь к javaw.exe (Авто)"
+                placeholder={tr("Путь к javaw.exe (Авто)", "Path to javaw.exe (Auto)")}
                 value={draft.javaPath ?? ""}
                 onChange={(e) =>
                   setDraft({ ...draft, javaPath: e.target.value || null })
                 }
               />
               <button type="button" className="btn" onClick={pickJavaExe}>
-                Обзор
+                {tr("Обзор", "Browse")}
               </button>
             </div>
           </div>
@@ -253,8 +189,8 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
 
         <div className="setting-row">
           <div className="setting-meta">
-            <div className="setting-label">Размер окна игры</div>
-            <div className="setting-hint">Разрешение окна при запуске (ширина × высота)</div>
+            <div className="setting-label">{tr("Размер окна игры", "Game window size")}</div>
+            <div className="setting-hint">{tr("Разрешение окна при запуске (ширина × высота)", "Window resolution on launch (width × height)")}</div>
           </div>
           <div className="setting-control">
             <div className="size-pair">
@@ -287,8 +223,8 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
 
         <div className="setting-row">
           <div className="setting-meta">
-            <div className="setting-label">JVM-аргументы</div>
-            <div className="setting-hint">Дополнительные флаги запуска Java</div>
+            <div className="setting-label">{tr("JVM-аргументы", "JVM arguments")}</div>
+            <div className="setting-hint">{tr("Дополнительные флаги запуска Java", "Additional Java launch flags")}</div>
           </div>
           <div className="setting-control wide">
             <input

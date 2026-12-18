@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Shuffle, Upload } from "lucide-react";
 import { api } from "../api";
+import { useLang } from "../i18n";
 import type { CustomCover } from "../types";
 import {
   PRESET_COVERS,
@@ -23,6 +24,7 @@ export function CoverPicker({
   onCustomUploaded,
   onError,
 }: Props) {
+  const { tr } = useLang();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
 
@@ -51,16 +53,16 @@ export function CoverPicker({
   return (
     <div className="field">
       <div className="cover-picker-head">
-        <label>Фон карточки</label>
+        <label>{tr("Фон карточки", "Card background")}</label>
         <div className="cover-picker-actions">
           <button
             type="button"
             className={`btn small-btn ${value === null ? "primary" : ""}`}
             onClick={() => onChange(null)}
-            title="Случайная при создании"
+            title={tr("Случайная при создании", "Random on creation")}
           >
             <Shuffle size={13} />
-            Случайная
+            {tr("Случайная", "Random")}
           </button>
           <button
             type="button"
@@ -69,7 +71,7 @@ export function CoverPicker({
             onClick={() => inputRef.current?.click()}
           >
             <Upload size={13} />
-            {uploading ? "Конвертация..." : "Загрузить свою"}
+            {uploading ? tr("Конвертация...", "Converting...") : tr("Загрузить свою", "Upload image")}
           </button>
           <input
             ref={inputRef}
@@ -91,7 +93,7 @@ export function CoverPicker({
               type="button"
               className={`cover-thumb ${value === id ? "active" : ""}`}
               onClick={() => onChange(id)}
-              title="Выбрать фон"
+              title={tr("Выбрать фон", "Select background")}
             >
               <img src={url} alt="" />
             </button>

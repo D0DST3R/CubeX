@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Check,
   ChevronDown,
@@ -15,8 +16,8 @@ import { ContentCatalogView } from "./components/ContentCatalogView";
 import { InstancesView } from "./components/InstancesView";
 import { ServersView } from "./components/ServersView";
 import { SettingsView } from "./components/SettingsView";
-import { getDict } from "./i18n";
-import type { AccountStore, LauncherConfig } from "./types";
+import { LangContext, getDict, resolveAppLang } from "./i18n";
+import type { AccountStore, LauncherConfig, UpdateCheckResult } from "./types";
 
 type Tab = "instances" | "catalog" | "servers" | "settings" | "accounts";
 
@@ -35,6 +36,8 @@ export function App() {
   });
   const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState<Toast | null>(null);
+  const [startupUpdate, setStartupUpdate] = useState<UpdateCheckResult | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const notify = (text: string, isError = false) => {
@@ -58,7 +61,7 @@ export function App() {
       .checkAppUpdate()
       .then((u) => {
         if (u.hasUpdate) {
-          notify(`CubeX v${u.latestVersion} available`);
+          setStartupUpdate(u);
         }
       })
       .catch(() => {});
@@ -75,6 +78,8 @@ export function App() {
   }, []);
 
   const activeAccount = accounts.accounts.find((a) => a.id === accounts.activeId);
+  const lang = resolveAppLang(config?.language);
+  const tr = (ru: string, en: string) => (lang === "en" ? en : ru);
   const t = getDict(config?.language);
 
   const handleQuickSelect = async (id: string) => {
@@ -88,6 +93,7 @@ export function App() {
   };
 
   return (
+    <LangContext.Provider value={{ lang, tr }}>
     <div className="app-shell">
       <header className="topbar">
         <div className="brand">
@@ -218,6 +224,61 @@ export function App() {
           {toast.text}
         </div>
       )}
+
+      {startupUpdate &&
+        createPortal(
+          <div className="modal-backdrop">
+            <div className="modal-card download-modal">
+              <div className="modal-header">
+                <h2>
+                  {t.updateAvailable}: v{startupUpdate.latestVersion}
+                </h2>
+              </div>
+              <div className="modal-body">
+                {startupUpdate.notes && (
+                  <pre className="download-log-box mono" style={{ maxHeight: 180 }}>
+                    {startupUpdate.notes}
+                  </pre>
+                )}
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn"
+                    disabled={installingUpdate}
+                    onClick={() => setStartupUpdate(null)}
+                  >
+                    {t.later}
+                  </button>
+                  {startupUpdate.downloadUrl && startupUpdate.assetName && (
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={installingUpdate}
+                      onClick={async () => {
+                        setInstallingUpdate(true);
+                        try {
+                          await api.installAppUpdate(
+                            startupUpdate.downloadUrl!,
+                            startupUpdate.assetName!
+                          );
+                          setStartupUpdate(null);
+                        } catch (err) {
+                          notify(String(err), true);
+                        } finally {
+                          setInstallingUpdate(false);
+                        }
+                      }}
+                    >
+                      {installingUpdate ? t.downloadingUpdate : t.installUpdate}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
+    </LangContext.Provider>
   );
 }

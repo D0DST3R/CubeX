@@ -1,9 +1,25 @@
+import { createContext, useContext } from "react";
+
 export type AppLang = "ru" | "en";
 
 export function resolveAppLang(pref?: string | null): AppLang {
   if (pref === "ru" || pref === "en") return pref;
   const sys = (typeof navigator !== "undefined" ? navigator.language : "en").toLowerCase();
   return sys.startsWith("ru") ? "ru" : "en";
+}
+
+export interface LangContextValue {
+  lang: AppLang;
+  tr: (ru: string, en: string) => string;
+}
+
+export const LangContext = createContext<LangContextValue>({
+  lang: "en",
+  tr: (_ru, en) => en,
+});
+
+export function useLang(): LangContextValue {
+  return useContext(LangContext);
 }
 
 const DICT = {
@@ -27,15 +43,10 @@ const DICT = {
     langAuto: "Авто",
     langRu: "Русский",
     langEn: "English",
-    updatesSection: "Обновления CubeX",
-    currentVersion: "Текущая версия",
-    checkUpdates: "Проверить обновления",
-    checkingUpdates: "Проверка...",
-    upToDate: "Установлена актуальная версия",
-    updateAvailable: "Доступна новая версия",
+    updateAvailable: "Доступна новая версия CubeX",
     installUpdate: "Скачать и установить",
     downloadingUpdate: "Загрузка обновления...",
-    openRelease: "Открыть на GitHub",
+    later: "Позже",
   },
   en: {
     navInstances: "Instances",
@@ -57,15 +68,10 @@ const DICT = {
     langAuto: "Auto",
     langRu: "Русский",
     langEn: "English",
-    updatesSection: "CubeX Updates",
-    currentVersion: "Current version",
-    checkUpdates: "Check for updates",
-    checkingUpdates: "Checking...",
-    upToDate: "You are on the latest version",
-    updateAvailable: "New version available",
+    updateAvailable: "New CubeX version available",
     installUpdate: "Download and install",
     downloadingUpdate: "Downloading update...",
-    openRelease: "Open on GitHub",
+    later: "Later",
   },
 } as const;
 

@@ -4,6 +4,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { Check, Lock, ShieldCheck, Trash2, Upload, UserPlus } from "lucide-react";
 import { api } from "../api";
+import { useLang } from "../i18n";
 import type { Account, AccountStore, MinecraftCape } from "../types";
 import { SkinViewer3D } from "./SkinViewer3D";
 import { useFileDrop } from "../utils/useDragDrop";
@@ -15,6 +16,7 @@ interface Props {
 }
 
 export function AccountsView({ store, onStoreChange, onNotify }: Props) {
+  const { tr } = useLang();
   const [offlineName, setOfflineName] = useState("");
   const [msPending, setMsPending] = useState(false);
   const [msStage, setMsStage] = useState<string | null>(null);
@@ -35,7 +37,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
       try {
         const next = await api.changeSkin(activeAccount.id, png, skinVariant);
         onStoreChange(next);
-        onNotify("Скин обновлён");
+        onNotify(tr("Скин обновлён", "Skin updated"));
       } catch (err) {
         onNotify(String(err), true);
       }
@@ -63,7 +65,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
       setMsStage(null);
       if (ev.payload.ok && ev.payload.store) {
         onStoreChange(ev.payload.store);
-        onNotify("Аккаунт Microsoft подключён");
+        onNotify(tr("Аккаунт Microsoft подключён", "Microsoft account connected"));
       } else if (ev.payload.error) {
         onNotify(ev.payload.error, true);
       }
@@ -109,7 +111,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
     try {
       const next = await api.changeSkin(activeAccount.id, file, skinVariant);
       onStoreChange(next);
-      onNotify("Скин успешно обновлён");
+      onNotify(tr("Скин успешно обновлён", "Skin updated"));
     } catch (err) {
       onNotify(String(err), true);
     }
@@ -118,13 +120,13 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
   return (
     <div className="view-container">
       {isDraggingSkin && (
-        <div className="drop-overlay">Отпустите .png файл, чтобы установить скин</div>
+        <div className="drop-overlay">{tr("Отпустите .png файл, чтобы установить скин", "Drop a .png file to set skin")}</div>
       )}
       <div className="view-header">
         <div>
-          <h1>Аккаунты</h1>
+          <h1>{tr("Аккаунты", "Accounts")}</h1>
           <p className="muted">
-            Вход через Microsoft со сменой скина и быстрые офлайн-профили
+            {tr("Вход через Microsoft со сменой скина и быстрые офлайн-профили", "Microsoft sign-in with skin customization and offline profiles")}
           </p>
         </div>
       </div>
@@ -132,18 +134,18 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
       <div className="accounts-layout">
         <div className="accounts-col">
           <div className="settings-section">
-            <div className="group-title">Подключить профиль</div>
+            <div className="group-title">{tr("Подключить профиль", "Add profile")}</div>
 
             <form className="offline-form" onSubmit={handleAddOffline}>
               <input
                 type="text"
-                placeholder="Никнейм для офлайн-игры"
+                placeholder={tr("Никнейм для офлайн-игры", "Offline username")}
                 value={offlineName}
                 onChange={(e) => setOfflineName(e.target.value)}
               />
               <button type="submit" className="btn">
                 <UserPlus size={16} />
-                Офлайн
+                {tr("Офлайн", "Offline")}
               </button>
             </form>
 
@@ -155,14 +157,14 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
               onClick={handleStartMs}
             >
               <ShieldCheck size={18} />
-              {msPending ? "Ожидание входа в окне Microsoft..." : "Войти через Microsoft"}
+              {msPending ? tr("Ожидание входа в окне Microsoft...", "Waiting for Microsoft sign-in...") : tr("Войти через Microsoft", "Sign in with Microsoft")}
             </button>
           </div>
 
           <div className="settings-section">
-            <div className="group-title">Сохранённые аккаунты</div>
+            <div className="group-title">{tr("Сохранённые аккаунты", "Saved accounts")}</div>
             {store.accounts.length === 0 ? (
-              <p className="muted">Добавьте офлайн-никнейм или войдите через Microsoft</p>
+              <p className="muted">{tr("Добавьте офлайн-никнейм или войдите через Microsoft", "Add an offline username or sign in with Microsoft")}</p>
             ) : (
               <div className="account-list">
                 {store.accounts.map((acc) => {
@@ -182,7 +184,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
                           <div className="muted small">
                             {acc.accountType === "microsoft"
                               ? "Microsoft"
-                              : "Офлайн-профиль"}
+                              : tr("Офлайн-профиль", "Offline profile")}
                           </div>
                         </div>
                       </div>
@@ -191,7 +193,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
                         {isActive && <Check size={16} />}
                         <button
                           className="btn icon-btn danger"
-                          title="Удалить аккаунт"
+                          title={tr("Удалить аккаунт", "Delete account")}
                           onClick={(e) => {
                             e.stopPropagation();
                             api.deleteAccount(acc.id).then(onStoreChange);
@@ -209,9 +211,9 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
         </div>
 
         <div className="settings-section skin-panel">
-          <div className="group-title">3D-просмотр скина</div>
+          <div className="group-title">{tr("3D-просмотр скина", "3D Skin Preview")}</div>
           {!activeAccount ? (
-            <p className="muted">Выберите аккаунт слева, чтобы увидеть персонажа</p>
+            <p className="muted">{tr("Выберите аккаунт слева, чтобы увидеть персонажа", "Select an account on the left to preview")}</p>
           ) : (
             <div className="skin-editor">
               <div className="skin-preview">
@@ -225,23 +227,23 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
                   }
                   capeUrl={capes.find((c) => c.state === "ACTIVE")?.url ?? null}
                 />
-                <span className="skin-hint">Потяните мышкой, чтобы повернуть</span>
+                <span className="skin-hint">{tr("Потяните мышкой, чтобы повернуть", "Drag to rotate")}</span>
               </div>
 
               {activeAccount.accountType === "offline" ? (
                 <div className="skin-locked">
                   <div className="locked-title">
                     <Lock size={15} />
-                    <span>Смена скина недоступна</span>
+                    <span>{tr("Смена скина недоступна", "Skin change unavailable")}</span>
                   </div>
                   <p className="muted small">
-                    На офлайн-аккаунтах используется стандартный скин Стива. Войдите через Microsoft, чтобы загружать свой скин.
+                    {tr("На офлайн-аккаунтах используется стандартный скин Стива. Войдите через Microsoft, чтобы загружать свой скин.", "Offline accounts use the default Steve skin. Sign in with Microsoft to upload a custom skin.")}
                   </p>
                 </div>
               ) : (
                 <>
                   <div className="field">
-                    <label>Модель рук</label>
+                    <label>{tr("Модель рук", "Arm model")}</label>
                     <div className="segmented full">
                       <button
                         type="button"
@@ -262,12 +264,12 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
 
                   <button className="btn primary" onClick={handleUploadSkin}>
                     <Upload size={16} />
-                    Загрузить скин (.png)
+                    {tr("Загрузить скин (.png)", "Upload skin (.png)")}
                   </button>
 
                   {capes.length > 0 && (
                     <div className="field" style={{ marginTop: 10 }}>
-                      <label>Плащ</label>
+                      <label>{tr("Плащ", "Cape")}</label>
                       <div className="loader-chips">
                         <button
                           type="button"
@@ -277,7 +279,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
                             setCapeBusy(true);
                             try {
                               setCapes(await api.equipCape(activeAccount.id, null));
-                              onNotify("Плащ скрыт");
+                              onNotify(tr("Плащ скрыт", "Cape hidden"));
                             } catch (e) {
                               onNotify(String(e), true);
                             } finally {
@@ -285,7 +287,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
                             }
                           }}
                         >
-                          Без плаща
+                          {tr("Без плаща", "No cape")}
                         </button>
                         {capes.map((c) => (
                           <button
@@ -297,7 +299,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
                               setCapeBusy(true);
                               try {
                                 setCapes(await api.equipCape(activeAccount.id, c.id));
-                                onNotify(`Плащ «${c.alias}» выбран`);
+                                onNotify(tr(`Плащ «${c.alias}» выбран`, `Cape "${c.alias}" equipped`));
                               } catch (e) {
                                 onNotify(String(e), true);
                               } finally {
@@ -323,13 +325,13 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card download-modal">
               <div className="modal-header">
-                <h2>Вход в Microsoft</h2>
+                <h2>{tr("Вход в Microsoft", "Microsoft Sign-In")}</h2>
               </div>
               <div className="modal-body">
                 <p>
                   {msStage
                     ? msStage
-                    : "Открыто окно Microsoft. Дождитесь загрузки формы, войдите в аккаунт и подтвердите доступ - после этого профиль подключится автоматически."}
+                    : tr("Открыто окно Microsoft. Дождитесь загрузки формы, войдите в аккаунт и подтвердите доступ - после этого профиль подключится автоматически.", "Microsoft window is open. Sign in and confirm access to connect your profile automatically.")}
                 </p>
                 {msStage !== "Получаем профиль Minecraft..." && (
                   <div className="modal-footer">
@@ -342,7 +344,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
                         setMsStage(null);
                       }}
                     >
-                      Отмена
+                      {tr("Отмена", "Cancel")}
                     </button>
                   </div>
                 )}

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
 import { Download, Package, Search } from "lucide-react";
 import { api } from "../api";
+import { useLang } from "../i18n";
 import type { Instance, ModrinthHit } from "../types";
 
 interface Props {
@@ -16,6 +17,7 @@ function formatDownloads(n: number): string {
 }
 
 export function ContentCatalogView({ onNotify }: Props) {
+  const { tr } = useLang();
   const [mode, setMode] = useState<"mod" | "resourcepack" | "shader" | "modpack">("mod");
   const [source, setSource] = useState<"modrinth" | "curseforge">("modrinth");
   const [instances, setInstances] = useState<Instance[]>([]);
@@ -145,12 +147,12 @@ export function ContentCatalogView({ onNotify }: Props) {
       if (mode === "modpack") {
         setModpackModalTitle(hit.title);
         setModpackDone(false);
-        setModpackSteps([`Подготовка к установке «${hit.title}»...`]);
+        setModpackSteps([tr(`Подготовка к установке «${hit.title}»...`, `Preparing "${hit.title}"...`)]);
         const created = await api.modrinthInstallModpack(hit.projectId);
         setInstances((prev) => [created, ...prev]);
         setInstalledKeys((prev) => [...prev, `modpack:${hit.projectId}`]);
         setModpackDone(true);
-        onNotify(`Сборка «${created.name}» скачана и добавлена во вкладку «Сборки»`);
+        onNotify(tr(`Сборка «${created.name}» скачана и добавлена во вкладку «Сборки»`, `Modpack "${created.name}" installed into Instances`));
       } else {
         if (!selectedInstance) return;
         const filename = hit.projectId.startsWith("cf:")
@@ -160,7 +162,7 @@ export function ContentCatalogView({ onNotify }: Props) {
           ...prev,
           `${selectedInstance.id}:${hit.projectId}`,
         ]);
-        onNotify(`Установлено в «${selectedInstance.name}»: ${filename}`);
+        onNotify(tr(`Установлено в «${selectedInstance.name}»: ${filename}`, `Installed to "${selectedInstance.name}": ${filename}`));
       }
     } catch (e) {
       onNotify(String(e), true);
@@ -173,9 +175,9 @@ export function ContentCatalogView({ onNotify }: Props) {
     <div className="view-container">
       <div className="view-header">
         <div>
-          <h1>Дополнения</h1>
+          <h1>{tr("Дополнения", "Discover")}</h1>
           <p className="muted">
-            Выберите сборку и установите нужный файл в один клик
+            {tr("Выберите сборку и установите нужный файл в один клик", "Select an instance and install content in one click")}
           </p>
         </div>
         <div className="server-panel-actions">
@@ -185,28 +187,28 @@ export function ContentCatalogView({ onNotify }: Props) {
               className={`seg-btn ${mode === "mod" ? "active" : ""}`}
               onClick={() => setMode("mod")}
             >
-              Моды
+              {tr("Моды", "Mods")}
             </button>
             <button
               type="button"
               className={`seg-btn ${mode === "resourcepack" ? "active" : ""}`}
               onClick={() => setMode("resourcepack")}
             >
-              Ресурспаки
+              {tr("Ресурспаки", "Resource Packs")}
             </button>
             <button
               type="button"
               className={`seg-btn ${mode === "shader" ? "active" : ""}`}
               onClick={() => setMode("shader")}
             >
-              Шейдеры
+              {tr("Шейдеры", "Shaders")}
             </button>
             <button
               type="button"
               className={`seg-btn ${mode === "modpack" ? "active" : ""}`}
               onClick={() => setMode("modpack")}
             >
-              Сборки
+              {tr("Сборки", "Modpacks")}
             </button>
           </div>
           {mode !== "modpack" && (
@@ -231,13 +233,13 @@ export function ContentCatalogView({ onNotify }: Props) {
       </div>
 
       {loadingInstances && mode !== "modpack" ? (
-        <div className="empty-state">Загрузка сборок...</div>
+        <div className="empty-state">{tr("Загрузка сборок...", "Loading instances...")}</div>
       ) : instances.length === 0 && mode !== "modpack" ? (
         <div className="empty-state">
           <Package size={40} className="empty-icon" />
-          <h2>Сборок пока нет</h2>
+          <h2>{tr("Сборок пока нет", "No instances yet")}</h2>
           <p className="muted">
-            Создайте сборку во вкладке «Сборки» или скачайте готовую на вкладке «Сборки» здесь.
+            {tr("Создайте сборку во вкладке «Сборки» или скачайте готовую на вкладке «Сборки» здесь.", "Create an instance in the Instances tab or download a modpack in Modpacks here.")}
           </p>
         </div>
       ) : (
@@ -245,7 +247,7 @@ export function ContentCatalogView({ onNotify }: Props) {
           <div className="catalog-controls">
             {mode !== "modpack" && (
               <div className="catalog-target">
-                <label htmlFor="target-instance">Устанавливать в сборку</label>
+                <label htmlFor="target-instance">{tr("Устанавливать в сборку", "Install to instance")}</label>
                 <select
                   id="target-instance"
                   className="styled-select"
@@ -272,19 +274,19 @@ export function ContentCatalogView({ onNotify }: Props) {
                 type="text"
                 placeholder={
                   mode === "modpack"
-                    ? "Поиск готовых сборок..."
+                    ? tr("Поиск готовых сборок...", "Search modpacks...")
                     : source === "curseforge"
-                      ? "Поиск или ссылка на CurseForge..."
+                      ? tr("Поиск или ссылка на CurseForge...", "Search or CurseForge URL...")
                       : mode === "mod"
-                        ? "Поиск модов..."
+                        ? tr("Поиск модов...", "Search mods...")
                         : mode === "shader"
-                          ? "Поиск шейдеров..."
-                          : "Поиск ресурспаков..."
+                          ? tr("Поиск шейдеров...", "Search shaders...")
+                          : tr("Поиск ресурспаков...", "Search resource packs...")
                 }
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
               />
-              <button type="submit" className="btn icon-btn" title="Искать">
+              <button type="submit" className="btn icon-btn" title={tr("Искать", "Search")}>
                 <Search size={16} />
               </button>
             </form>
@@ -292,14 +294,14 @@ export function ContentCatalogView({ onNotify }: Props) {
 
           {mode === "mod" && selectedInstance?.loader === "vanilla" && (
             <div className="modrinth-notice">
-              Выбрана сборка на Vanilla без загрузчика модов. Выберите сборку с Fabric, Forge, NeoForge или Quilt, чтобы устанавливать моды.
+              {tr("Выбрана сборка на Vanilla без загрузчика модов. Выберите сборку с Fabric, Forge, NeoForge или Quilt, чтобы устанавливать моды.", "Selected instance uses Vanilla without a mod loader. Pick a Fabric, Forge, NeoForge, or Quilt instance to install mods.")}
             </div>
           )}
 
           {searching ? (
-            <div className="modrinth-empty muted">Поиск...</div>
+            <div className="modrinth-empty muted">{tr("Поиск...", "Searching...")}</div>
           ) : hits.length === 0 ? (
-            <div className="modrinth-empty muted">Ничего не найдено</div>
+            <div className="modrinth-empty muted">{tr("Ничего не найдено", "Nothing found")}</div>
           ) : (
             <div className="catalog-list">
               {hits.map((hit) => {
@@ -323,7 +325,7 @@ export function ContentCatalogView({ onNotify }: Props) {
                     <div className="modrinth-info">
                       <div className="modrinth-title">
                         <span>{hit.title}</span>
-                        <span className="muted small">от {hit.author}</span>
+                        <span className="muted small">{tr("от", "by")} {hit.author}</span>
                       </div>
                       <div className="modrinth-desc">{hit.description}</div>
                     </div>
@@ -345,10 +347,10 @@ export function ContentCatalogView({ onNotify }: Props) {
                       >
                         <Download size={14} />
                         {isInstalling
-                          ? "Загрузка..."
+                          ? tr("Загрузка...", "Downloading...")
                           : isDone
-                            ? "Установлено"
-                            : "Установить"}
+                            ? tr("Установлено", "Installed")
+                            : tr("Установить", "Install")}
                       </button>
                     </div>
                   </div>
@@ -356,7 +358,7 @@ export function ContentCatalogView({ onNotify }: Props) {
               })}
               <div ref={sentinelRef} style={{ height: 1 }} />
               {loadingMore && (
-                <div className="modrinth-empty muted">Загрузка...</div>
+                <div className="modrinth-empty muted">{tr("Загрузка...", "Loading...")}</div>
               )}
             </div>
           )}
@@ -368,7 +370,7 @@ export function ContentCatalogView({ onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card download-modal">
               <div className="modal-header">
-                <h2>Установка сборки: {modpackModalTitle}</h2>
+                <h2>{tr("Установка сборки", "Installing modpack")}: {modpackModalTitle}</h2>
               </div>
               <div className="modal-body">
                 <div className="download-log-box mono" ref={modpackLogRef}>
@@ -385,7 +387,7 @@ export function ContentCatalogView({ onNotify }: Props) {
                       className="btn primary"
                       onClick={() => setModpackModalTitle(null)}
                     >
-                      Готово
+                      {tr("Готово", "Done")}
                     </button>
                   </div>
                 )}

@@ -39,6 +39,7 @@ import { OptionsEditor } from "./OptionsEditor";
 import { resolveCoverUrl } from "../utils/covers";
 import { analyzeCrashLog } from "../utils/crashAnalyzer";
 import { useFileDrop } from "../utils/useDragDrop";
+import { useLang } from "../i18n";
 
 interface Props {
   config: LauncherConfig;
@@ -55,6 +56,7 @@ const LOADERS: { id: ModLoader; label: string }[] = [
 ];
 
 export function InstancesView({ config, totalRamMb, onNotify }: Props) {
+  const { lang, tr } = useLang();
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
   const [runningIds, setRunningIds] = useState<string[]>([]);
@@ -142,8 +144,8 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     const u4 = listen<{ instanceId: string; exitCode: number }>("instance-exited", (ev) => {
       setRunningIds((prev) => prev.filter((id) => id !== ev.payload.instanceId));
       if (ev.payload.exitCode !== 0) {
-        onNotify(`Игра завершилась с ошибкой (код ${ev.payload.exitCode})`, true);
-        openLogViewer(ev.payload.instanceId, "Лог ошибки запуска");
+        onNotify(tr(`Игра завершилась с ошибкой (код ${ev.payload.exitCode})`, `Game exited with error (code ${ev.payload.exitCode})`), true);
+        openLogViewer(ev.payload.instanceId, tr("Лог ошибки запуска", "Launch error log"));
       }
     });
     const u5 = listen<{ instanceId: string; line: string }>("instance-log", (ev) => {
@@ -220,7 +222,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
         if (!active) return;
         setLoaderVersions([]);
         setLoaderVersion("");
-        onNotify(`Не удалось получить версии ${loader}: ${String(err)}`, true);
+        onNotify(tr(`Не удалось получить версии ${loader}: ${String(err)}`, `Failed to load ${loader} versions: ${String(err)}`), true);
       })
       .finally(() => {
         if (active) setLoadingLoaders(false);
@@ -237,10 +239,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
       const mrpack = paths.find((p) => p.toLowerCase().endsWith(".mrpack"));
       if (!mrpack) return;
       try {
-        onNotify("Импорт сборки .mrpack...");
+        onNotify(tr("Импорт сборки .mrpack...", "Importing .mrpack modpack..."));
         const created = await api.importMrpack(mrpack, null);
         await loadInstances();
-        onNotify(`Сборка «${created.name}» импортирована`);
+        onNotify(tr(`Сборка «${created.name}» импортирована`, `Instance "${created.name}" imported`));
       } catch (err) {
         onNotify(String(err), true);
       }
@@ -286,25 +288,25 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   const startDownload = async (inst: Instance, launchAfter = false) => {
     downloadCancelledRef.current = false;
     setDownloadingId(inst.id);
-    setDownloadLogs([`Запуск загрузки «${inst.name}»...`]);
-    setProgress({ stage: "Подготовка...", current: 0, total: 1 });
+    setDownloadLogs([tr(`Запуск загрузки «${inst.name}»...`, `Starting download for "${inst.name}"...`)]);
+    setProgress({ stage: tr("Подготовка...", "Preparing..."), current: 0, total: 1 });
     setDownloadModalOpen(true);
 
     try {
       await api.downloadInstance(inst.id);
       await loadInstances();
       if (!downloadCancelledRef.current) {
-        onNotify(`Сборка «${inst.name}» готова к игре`);
+        onNotify(tr(`Сборка «${inst.name}» готова к игре`, `Instance "${inst.name}" is ready to play`));
         if (launchAfter) {
           setDownloadModalOpen(false);
           await api.playInstance(inst.id);
-          onNotify(`Запускаем «${inst.name}»...`);
+          onNotify(tr(`Запускаем «${inst.name}»...`, `Launching "${inst.name}"...`));
           await loadInstances();
         }
       }
     } catch (err) {
       if (!downloadCancelledRef.current) {
-        setDownloadLogs((prev) => [...prev, `Ошибка: ${String(err)}`]);
+        setDownloadLogs((prev) => [...prev, `${tr("Ошибка", "Error")}: ${String(err)}`]);
         onNotify(String(err), true);
       }
     } finally {
@@ -323,7 +325,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
       await api.cancelDownload(targetId);
       await api.removeInstance(targetId);
       await loadInstances();
-      onNotify("Установка отменена");
+      onNotify(tr("Установка отменена", "Installation cancelled"));
     } catch (err) {
       onNotify(String(err), true);
     } finally {
@@ -376,7 +378,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
       });
       setEditing(null);
       await loadInstances();
-      onNotify("Настройки сборки сохранены");
+      onNotify(tr("Настройки сборки сохранены", "Instance settings saved"));
     } catch (err) {
       onNotify(String(err), true);
     }
@@ -388,7 +390,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
       await api.removeInstance(inst.id);
       setConfirmDelete(null);
       await loadInstances();
-      onNotify(`Сборка «${inst.name}» удалена`);
+      onNotify(tr(`Сборка «${inst.name}» удалена`, `Instance "${inst.name}" deleted`));
     } catch (err) {
       onNotify(String(err), true);
     }
@@ -398,7 +400,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     try {
       await api.cloneInstance(inst.id);
       await loadInstances();
-      onNotify(`Создана копия «${inst.name}»`);
+      onNotify(tr(`Создана копия «${inst.name}»`, `Cloned "${inst.name}"`));
     } catch (err) {
       onNotify(String(err), true);
     }
@@ -412,7 +414,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     }
     try {
       await api.playInstance(inst.id);
-      onNotify(`Запуск ${inst.name}...`);
+      onNotify(tr(`Запуск ${inst.name}...`, `Launching ${inst.name}...`));
       await loadInstances();
     } catch (err) {
       onNotify(String(err), true);
@@ -440,7 +442,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
       const created = await api.createInstBackup(backupInstance.id, worldName);
       const list = await api.listInstBackups(backupInstance.id);
       setInstBackups(list);
-      onNotify(`Бэкап мира «${worldName}» создан (${created.filename})`);
+      onNotify(tr(`Бэкап мира «${worldName}» создан (${created.filename})`, `World backup "${worldName}" created (${created.filename})`));
     } catch (err) {
       onNotify(String(err), true);
     } finally {
@@ -453,7 +455,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     setInstBackupBusy(true);
     try {
       await api.restoreInstBackup(backupInstance.id, filename);
-      onNotify(`Бэкап ${filename} восстановлен`);
+      onNotify(tr(`Бэкап ${filename} восстановлен`, `Backup ${filename} restored`));
     } catch (err) {
       onNotify(String(err), true);
     } finally {
@@ -479,10 +481,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     });
     if (typeof file !== "string") return;
     try {
-      onNotify("Импорт сборки .mrpack...");
+      onNotify(tr("Импорт сборки .mrpack...", "Importing .mrpack modpack..."));
       const created = await api.importMrpack(file, null);
       await loadInstances();
-      onNotify(`Сборка «${created.name}» импортирована`);
+      onNotify(tr(`Сборка «${created.name}» импортирована`, `Instance "${created.name}" imported`));
     } catch (err) {
       onNotify(String(err), true);
     }
@@ -496,7 +498,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     if (typeof dest !== "string") return;
     try {
       await api.exportMrpack(inst.id, dest);
-      onNotify(`Сборка экспортирована: ${dest}`);
+      onNotify(tr(`Сборка экспортирована: ${dest}`, `Instance exported: ${dest}`));
     } catch (err) {
       onNotify(String(err), true);
     }
@@ -514,36 +516,39 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   return (
     <div className="view-container">
       {isDraggingMrpack && (
-        <div className="drop-overlay">Отпустите файл .mrpack, чтобы импортировать сборку</div>
+        <div className="drop-overlay">{tr("Отпустите файл .mrpack, чтобы импортировать сборку", "Drop .mrpack file to import modpack")}</div>
       )}
       <div className="view-header">
         <div>
-          <h1>Сборки</h1>
+          <h1>{tr("Сборки", "Instances")}</h1>
         </div>
         <div className="server-panel-actions">
           <button className="btn" onClick={handleImportMrpack}>
             <Upload size={15} />
-            Импорт .mrpack
+            {tr("Импорт .mrpack", "Import .mrpack")}
           </button>
           <button className="btn primary" onClick={openCreateModal}>
             <Plus size={16} />
-            Создать сборку
+            {tr("Создать сборку", "Create instance")}
           </button>
         </div>
       </div>
 
       {loading ? (
-        <div className="empty-state">Загрузка сборок...</div>
+        <div className="empty-state">{tr("Загрузка сборок...", "Loading instances...")}</div>
       ) : instances.length === 0 ? (
         <div className="empty-state">
           <Layers size={42} className="empty-icon" />
-          <h2>Сборок пока нет</h2>
+          <h2>{tr("Сборок пока нет", "No instances yet")}</h2>
           <p className="muted">
-            Создайте первую сборку, выберите версию игры, загрузчик модов и папку хранения.
+            {tr(
+              "Создайте первую сборку, выберите версию игры, загрузчик модов и папку хранения.",
+              "Create your first instance, pick a Minecraft version, mod loader, and storage folder."
+            )}
           </p>
           <button className="btn primary" onClick={openCreateModal}>
             <Plus size={16} />
-            Создать первую сборку
+            {tr("Создать первую сборку", "Create first instance")}
           </button>
         </div>
       ) : (
@@ -576,10 +581,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     className="btn primary icon-btn"
                     title={
                       isRunning
-                        ? "Сборка уже запущена"
+                        ? tr("Сборка уже запущена", "Instance is already running")
                         : inst.ready
-                          ? "Играть"
-                          : "Докачать и играть"
+                          ? tr("Играть", "Play")
+                          : tr("Докачать и играть", "Finish download and play")
                     }
                     disabled={isRunning || isDownloading || downloadingId !== null}
                     onClick={() => handlePlay(inst)}
@@ -588,7 +593,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   </button>
                   <button
                     className="btn icon-btn"
-                    title="Моды и ресурспаки"
+                    title={tr("Моды и ресурспаки", "Mods and resource packs")}
                     disabled={isDownloading}
                     onClick={() => setContentInstance(inst)}
                   >
@@ -596,7 +601,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   </button>
                   <button
                     className="btn icon-btn"
-                    title="Настроить"
+                    title={tr("Настроить", "Configure")}
                     disabled={isDownloading}
                     onClick={() => openEditModal(inst)}
                   >
@@ -604,7 +609,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   </button>
                   <button
                     className="btn icon-btn"
-                    title="Открыть папку"
+                    title={tr("Открыть папку", "Open folder")}
                     onClick={() => api.openFolder(inst.id)}
                   >
                     <FolderOpen size={16} />
@@ -613,7 +618,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   <div className="more-wrap" onClick={(e) => e.stopPropagation()}>
                     <button
                       className="btn icon-btn"
-                      title="Дополнительно"
+                      title={tr("Дополнительно", "More")}
                       onClick={() =>
                         setOpenMenuId((prev) => (prev === inst.id ? null : inst.id))
                       }
@@ -632,7 +637,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           }}
                         >
                           <Archive size={14} />
-                          Бэкапы миров
+                          {tr("Бэкапы миров", "World backups")}
                         </button>
                         <button
                           type="button"
@@ -643,7 +648,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           }}
                         >
                           <Download size={14} />
-                          Экспорт .mrpack
+                          {tr("Экспорт .mrpack", "Export .mrpack")}
                         </button>
                         <button
                           type="button"
@@ -654,18 +659,18 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           }}
                         >
                           <Copy size={14} />
-                          Клонировать
+                          {tr("Клонировать", "Clone")}
                         </button>
                         <button
                           type="button"
                           className="card-menu-item"
                           onClick={() => {
                             setOpenMenuId(null);
-                            openLogViewer(inst.id, `Лог: ${inst.name}`);
+                            openLogViewer(inst.id, tr(`Лог: ${inst.name}`, `Log: ${inst.name}`));
                           }}
                         >
                           <FileText size={14} />
-                          Просмотреть лог
+                          {tr("Просмотреть лог", "View log")}
                         </button>
                         <div className="dropdown-sep" />
                         <button
@@ -678,7 +683,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           }}
                         >
                           <Trash2 size={14} />
-                          Удалить
+                          {tr("Удалить", "Delete")}
                         </button>
                       </div>
                     )}
@@ -695,7 +700,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card">
               <div className="modal-header">
-                <h2>{editing ? `Настройка: ${editing.name}` : "Новая сборка"}</h2>
+                <h2>{editing ? tr(`Настройка: ${editing.name}`, `Configure: ${editing.name}`) : tr("Новая сборка", "New instance")}</h2>
                 <button
                   className="btn icon-btn"
                   onClick={() => {
@@ -712,11 +717,11 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                 onSubmit={editing ? handleSaveEdit : handleCreate}
               >
                 <div className="field">
-                  <label>Название сборки</label>
+                  <label>{tr("Название сборки", "Instance name")}</label>
                   <input
                     type="text"
                     required
-                    placeholder="Например: Выживание 1.21"
+                    placeholder={tr("Например: Выживание 1.21", "For example: Survival 1.21")}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                   />
@@ -736,14 +741,14 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   <>
                     <div className="field">
                       <div className="label-row">
-                        <label>Версия Minecraft</label>
+                        <label>{tr("Версия Minecraft", "Minecraft version")}</label>
                         <label className="inline-check">
                           <input
                             type="checkbox"
                             checked={!onlyReleases}
                             onChange={(e) => setOnlyReleases(!e.target.checked)}
                           />
-                          <span>Показывать снапшоты</span>
+                          <span>{tr("Показывать снапшоты", "Show snapshots")}</span>
                         </label>
                       </div>
                       <select
@@ -764,7 +769,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     </div>
 
                     <div className="field">
-                      <label>Загрузчик модов</label>
+                      <label>{tr("Загрузчик модов", "Mod loader")}</label>
                       <div className="loader-chips">
                         {LOADERS.map((l) => (
                           <button
@@ -781,7 +786,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
 
                     {loader !== "vanilla" && (
                       <div className="field">
-                        <label>Версия {loader}</label>
+                        <label>{tr(`Версия ${loader}`, `${loader} version`)}</label>
                         <select
                           className="styled-select"
                           disabled={loadingLoaders}
@@ -789,14 +794,14 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           onChange={(e) => setLoaderVersion(e.target.value)}
                         >
                           {loadingLoaders ? (
-                            <option value="">Загрузка версий...</option>
+                            <option value="">{tr("Загрузка версий...", "Loading versions...")}</option>
                           ) : loaderVersions.length === 0 ? (
-                            <option value="">Нет доступных версий для {mcVersion}</option>
+                            <option value="">{tr(`Нет доступных версий для ${mcVersion}`, `No versions available for ${mcVersion}`)}</option>
                           ) : (
                             loaderVersions.map((lv) => (
                               <option key={lv.version} value={lv.version}>
                                 {lv.version}
-                                {lv.stable ? " (рекомендуемая)" : ""}
+                                {lv.stable ? tr(" (рекомендуемая)", " (recommended)") : ""}
                               </option>
                             ))
                           )}
@@ -805,13 +810,13 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     )}
 
                     <div className="field">
-                      <label>Папка сборки (необязательно)</label>
+                      <label>{tr("Папка сборки (необязательно)", "Instance folder (optional)")}</label>
                       <div className="input-with-btn">
                         <input
                           type="text"
                           readOnly
                           className="mono"
-                          placeholder={`По умолчанию: ${config.instancesDir}`}
+                          placeholder={tr(`По умолчанию: ${config.instancesDir}`, `Default: ${config.instancesDir}`)}
                           value={customDir}
                         />
                         <button
@@ -819,7 +824,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           className="btn"
                           onClick={pickCustomFolder}
                         >
-                          Выбрать
+                          {tr("Выбрать", "Browse")}
                         </button>
                       </div>
                     </div>
@@ -828,9 +833,12 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
 
                 <div className="switch-card">
                   <div>
-                    <div className="switch-title">Настроить сборку индивидуально</div>
+                    <div className="switch-title">{tr("Настроить сборку индивидуально", "Customize instance settings")}</div>
                     <div className="muted small">
-                      Если выключено - используются общие ОЗУ, Java и options.txt из раздела «Настройки»
+                      {tr(
+                        "Если выключено - используются общие ОЗУ, Java и options.txt из раздела «Настройки»",
+                        "When disabled, global RAM, Java, and options.txt from Settings are used"
+                      )}
                     </div>
                   </div>
                   <label className="switch">
@@ -847,9 +855,9 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   <div className="custom-box">
                     <div className="setting-row">
                       <div className="setting-meta">
-                        <div className="setting-label">Выделение памяти (ОЗУ)</div>
+                        <div className="setting-label">{tr("Выделение памяти (ОЗУ)", "Memory allocation (RAM)")}</div>
                         <div className="setting-hint num">
-                          Доступно на компьютере: {totalRamGb} ГБ
+                          {tr(`Доступно на компьютере: ${totalRamGb} ГБ`, `Available on system: ${totalRamGb} GB`)}
                         </div>
                       </div>
                       <div className="setting-control range-control">
@@ -865,14 +873,14 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                             setMemoryMb(Math.round(Number(e.target.value) * 1024))
                           }
                         />
-                        <span className="value-badge num">{memGb} ГБ</span>
+                        <span className="value-badge num">{memGb} {tr("ГБ", "GB")}</span>
                       </div>
                     </div>
 
                     <div className="setting-row">
                       <div className="setting-meta">
-                        <div className="setting-label">Размер окна</div>
-                        <div className="setting-hint">Ширина и высота в пикселях</div>
+                        <div className="setting-label">{tr("Размер окна", "Window size")}</div>
+                        <div className="setting-hint">{tr("Ширина и высота в пикселях", "Width and height in pixels")}</div>
                       </div>
                       <div className="setting-control">
                         <div className="size-pair">
@@ -900,7 +908,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     </div>
 
                     <div className="field">
-                      <label>JVM аргументы</label>
+                      <label>{tr("JVM аргументы", "JVM arguments")}</label>
                       <input
                         type="text"
                         className="mono"
@@ -910,7 +918,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     </div>
 
                     <div className="field">
-                      <label>Путь к Java (оставьте пустым для авто)</label>
+                      <label>{tr("Путь к Java (оставьте пустым для авто)", "Java path (leave empty for auto)")}</label>
                       <input
                         type="text"
                         className="mono"
@@ -935,10 +943,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                       setEditing(null);
                     }}
                   >
-                    Отмена
+                    {tr("Отмена", "Cancel")}
                   </button>
                   <button type="submit" className="btn primary">
-                    {editing ? "Сохранить" : "Создать"}
+                    {editing ? tr("Сохранить", "Save") : tr("Создать", "Create")}
                   </button>
                 </div>
               </form>
@@ -952,7 +960,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card download-modal">
               <div className="modal-header">
-                <h2>Загрузка сборки</h2>
+                <h2>{tr("Загрузка сборки", "Downloading instance")}</h2>
               </div>
 
               <div className="modal-body">
@@ -998,7 +1006,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                       className="btn danger"
                       onClick={handleCancelDownload}
                     >
-                      Отменить загрузку
+                      {tr("Отменить загрузку", "Cancel download")}
                     </button>
                   ) : (
                     <button
@@ -1006,7 +1014,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                       className="btn primary"
                       onClick={() => setDownloadModalOpen(false)}
                     >
-                      Готово
+                      {tr("Готово", "Done")}
                     </button>
                   )}
                 </div>
@@ -1029,7 +1037,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card download-modal">
               <div className="modal-header">
-                <h2>Удалить сборку?</h2>
+                <h2>{tr("Удалить сборку?", "Delete instance?")}</h2>
                 <button
                   className="btn icon-btn"
                   onClick={() => setConfirmDelete(null)}
@@ -1039,9 +1047,12 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
               </div>
               <div className="modal-body">
                 <p>
-                  Вы действительно хотите удалить сборку{" "}
-                  <strong>«{confirmDelete.name}»</strong>? Все миры, моды и файлы
-                  в папке сборки будут удалены безвозвратно.
+                  {tr("Вы действительно хотите удалить сборку", "Are you sure you want to delete instance")}{" "}
+                  <strong>{tr(`«${confirmDelete.name}»`, `"${confirmDelete.name}"`)}</strong>?{" "}
+                  {tr(
+                    "Все миры, моды и файлы в папке сборки будут удалены безвозвратно.",
+                    "All worlds, mods, and files in this instance folder will be permanently deleted."
+                  )}
                 </p>
                 <div className="modal-footer">
                   <button
@@ -1049,14 +1060,14 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     className="btn"
                     onClick={() => setConfirmDelete(null)}
                   >
-                    Отмена
+                    {tr("Отмена", "Cancel")}
                   </button>
                   <button
                     type="button"
                     className="btn primary"
                     onClick={() => handleDelete(confirmDelete)}
                   >
-                    Удалить
+                    {tr("Удалить", "Delete")}
                   </button>
                 </div>
               </div>
@@ -1083,10 +1094,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
               </div>
               <div className="modal-body">
                 {(() => {
-                  const diag = analyzeCrashLog(logModalContent);
+                  const diag = analyzeCrashLog(logModalContent, lang);
                   return diag ? (
                     <div className="modrinth-notice" style={{ borderColor: "#f87171", color: "#fecaca" }}>
-                      <strong>Причина сбоя:</strong> {diag}
+                      <strong>{tr("Причина сбоя:", "Crash reason:")}</strong> {diag}
                     </div>
                   ) : null;
                 })()}
@@ -1103,7 +1114,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                       setLogModalInstanceId(null);
                     }}
                   >
-                    Закрыть
+                    {tr("Закрыть", "Close")}
                   </button>
                 </div>
               </div>
@@ -1116,7 +1127,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
           <div className="modal-backdrop">
             <div className="modal-card modrinth-modal">
               <div className="modal-header">
-                <h2>Бэкапы миров: {backupInstance.name}</h2>
+                <h2>{tr("Бэкапы миров", "World backups")}: {backupInstance.name}</h2>
                 <button
                   className="btn icon-btn"
                   onClick={() => setBackupInstance(null)}
@@ -1125,9 +1136,9 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                 </button>
               </div>
               <div className="modal-body">
-                <div className="group-title">Миры в сборке ({instWorlds.length})</div>
+                <div className="group-title">{tr("Миры в сборке", "Worlds in instance")} ({instWorlds.length})</div>
                 {instWorlds.length === 0 ? (
-                  <p className="muted small">Миров пока нет. Создайте мир в игре, чтобы делать его резервные копии.</p>
+                  <p className="muted small">{tr("Миров пока нет. Создайте мир в игре, чтобы делать его резервные копии.", "No worlds yet. Create a world in-game to make backups.")}</p>
                 ) : (
                   <div className="installed-items">
                     {instWorlds.map((w) => (
@@ -1140,7 +1151,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           onClick={() => handleCreateWorldBackup(w)}
                         >
                           <Archive size={13} />
-                          Создать бэкап
+                          {tr("Создать бэкап", "Create backup")}
                         </button>
                       </div>
                     ))}
@@ -1148,10 +1159,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                 )}
 
                 <div className="group-title" style={{ marginTop: 12 }}>
-                  Сохранённые бэкапы ({instBackups.length})
+                  {tr("Сохранённые бэкапы", "Saved backups")} ({instBackups.length})
                 </div>
                 {instBackups.length === 0 ? (
-                  <p className="muted small">Бэкапов пока нет</p>
+                  <p className="muted small">{tr("Бэкапов пока нет", "No backups yet")}</p>
                 ) : (
                   <div className="installed-items">
                     {instBackups.map((b) => (
@@ -1159,7 +1170,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                         <div>
                           <div className="mono small">{b.worldName}</div>
                           <div className="muted small num">
-                            {(b.sizeBytes / (1024 * 1024)).toFixed(1)} МБ · {b.createdAt}
+                            {(b.sizeBytes / (1024 * 1024)).toFixed(1)} {tr("МБ", "MB")} · {b.createdAt}
                           </div>
                         </div>
                         <div className="installed-right">
@@ -1170,7 +1181,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                             onClick={() => handleRestoreWorldBackup(b.filename)}
                           >
                             <RotateCcw size={13} />
-                            Восстановить
+                            {tr("Восстановить", "Restore")}
                           </button>
                           <button
                             type="button"

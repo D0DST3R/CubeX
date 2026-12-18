@@ -1,4 +1,5 @@
 import type { GameOptions } from "../types";
+import { useLang } from "../i18n";
 
 interface Props {
   value: GameOptions;
@@ -163,6 +164,7 @@ function SwitchRow({
 }
 
 export function OptionsEditor({ value, onChange }: Props) {
+  const { tr } = useLang();
   const set = <K extends keyof GameOptions>(key: K, val: GameOptions[K]) => {
     onChange({ ...value, [key]: val });
   };
@@ -170,12 +172,12 @@ export function OptionsEditor({ value, onChange }: Props) {
   return (
     <div className="settings-groups">
       <div className="setting-group">
-        <div className="group-title">Графика и экран (options.txt)</div>
+        <div className="group-title">{tr("Графика и экран (options.txt)", "Graphics and display (options.txt)")}</div>
 
         <div className="setting-row">
           <div className="setting-meta">
-            <div className="setting-label">Язык игры</div>
-            <div className="setting-hint">Все доступные языки Minecraft</div>
+            <div className="setting-label">{tr("Язык игры", "Game language")}</div>
+            <div className="setting-hint">{tr("Все доступные языки Minecraft", "All available Minecraft languages")}</div>
           </div>
           <div className="setting-control">
             <select
@@ -193,40 +195,40 @@ export function OptionsEditor({ value, onChange }: Props) {
         </div>
 
         <SegmentedRow
-          label="Качество графики"
-          hint="Прозрачность листвы, тени и эффекты"
+          label={tr("Качество графики", "Graphics quality")}
+          hint={tr("Прозрачность листвы, тени и эффекты", "Leaf transparency, shadows, and effects")}
           value={value.graphicsMode}
           options={[
-            { value: 0, label: "Быстрая" },
-            { value: 1, label: "Детальная" },
+            { value: 0, label: tr("Быстрая", "Fast") },
+            { value: 1, label: tr("Детальная", "Fancy") },
             { value: 2, label: "Fabulous" },
           ]}
           onChange={(v) => set("graphicsMode", v)}
         />
 
         <RangeRow
-          label="Дальность прорисовки"
-          hint="Видимые чанки вокруг игрока"
+          label={tr("Дальность прорисовки", "Render distance")}
+          hint={tr("Видимые чанки вокруг игрока", "Visible chunks around the player")}
           value={value.renderDistance}
           min={2}
           max={32}
-          displayValue={`${value.renderDistance} ч.`}
+          displayValue={tr(`${value.renderDistance} ч.`, `${value.renderDistance} ch.`)}
           onChange={(v) => set("renderDistance", v)}
         />
 
         <RangeRow
-          label="Дальность симуляции"
-          hint="Радиус обновления мобов и механизмов"
+          label={tr("Дальность симуляции", "Simulation distance")}
+          hint={tr("Радиус обновления мобов и механизмов", "Mob and redstone update radius")}
           value={value.simulationDistance}
           min={5}
           max={32}
-          displayValue={`${value.simulationDistance} ч.`}
+          displayValue={tr(`${value.simulationDistance} ч.`, `${value.simulationDistance} ch.`)}
           onChange={(v) => set("simulationDistance", v)}
         />
 
         <RangeRow
-          label="Дальность сущностей"
-          hint="Расстояние видимости мобов и игроков"
+          label={tr("Дальность сущностей", "Entity distance")}
+          hint={tr("Расстояние видимости мобов и игроков", "Visibility distance for mobs and players")}
           value={value.entityDistanceScaling}
           min={0.5}
           max={5}
@@ -236,8 +238,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Ограничение FPS"
-          hint="Максимум кадров в секунду (260 - без лимита)"
+          label={tr("Ограничение FPS", "Max framerate")}
+          hint={tr("Максимум кадров в секунду (260 - без лимита)", "Maximum frames per second (260 = unlimited)")}
           value={value.maxFps}
           min={30}
           max={260}
@@ -247,8 +249,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Поле зрения (FOV)"
-          hint="Угол обзора камеры в игре"
+          label={tr("Поле зрения (FOV)", "Field of view (FOV)")}
+          hint={tr("Угол обзора камеры в игре", "In-game camera field of view")}
           value={value.fov}
           min={-1}
           max={1}
@@ -258,35 +260,35 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <SegmentedRow
-          label="Облака"
-          hint="Стиль отрисовки облаков на небе"
+          label={tr("Облака", "Clouds")}
+          hint={tr("Стиль отрисовки облаков на небе", "Sky cloud rendering style")}
           value={value.renderClouds}
           options={[
-            { value: "false", label: "Выкл" },
-            { value: "fast", label: "Быстрые" },
-            { value: "true", label: "Объёмные" },
+            { value: "false", label: tr("Выкл", "Off") },
+            { value: "fast", label: tr("Быстрые", "Fast") },
+            { value: "true", label: tr("Объёмные", "Fancy") },
           ]}
           onChange={(v) => set("renderClouds", v)}
         />
 
         <SegmentedRow
-          label="Частицы"
-          hint="Количество частиц от факелов, зелий и взрывов"
+          label={tr("Частицы", "Particles")}
+          hint={tr("Количество частиц от факелов, зелий и взрывов", "Particles from torches, potions, and explosions")}
           value={value.particles}
           options={[
-            { value: 0, label: "Все" },
-            { value: 1, label: "Меньше" },
-            { value: 2, label: "Минимум" },
+            { value: 0, label: tr("Все", "All") },
+            { value: 1, label: tr("Меньше", "Decreased") },
+            { value: 2, label: tr("Минимум", "Minimal") },
           ]}
           onChange={(v) => set("particles", v)}
         />
 
         <SegmentedRow
-          label="Масштаб интерфейса"
-          hint="Размер меню, хотбара и инвентаря"
+          label={tr("Масштаб интерфейса", "GUI scale")}
+          hint={tr("Размер меню, хотбара и инвентаря", "Size of menus, hotbar, and inventory")}
           value={value.guiScale}
           options={[
-            { value: 0, label: "Авто" },
+            { value: 0, label: tr("Авто", "Auto") },
             { value: 1, label: "1" },
             { value: 2, label: "2" },
             { value: 3, label: "3" },
@@ -296,8 +298,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Уровни мипмаппинга"
-          hint="Сглаживание далёких текстур"
+          label={tr("Уровни мипмаппинга", "Mipmap levels")}
+          hint={tr("Сглаживание далёких текстур", "Smoothing of distant textures")}
           value={value.mipmapLevels}
           min={0}
           max={4}
@@ -306,8 +308,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Сглаживание биомов"
-          hint="Плавность перехода цвета травы и воды"
+          label={tr("Сглаживание биомов", "Biome blend")}
+          hint={tr("Плавность перехода цвета травы и воды", "Smoothness of grass and water color transitions")}
           value={value.biomeBlendRadius}
           min={0}
           max={7}
@@ -316,8 +318,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Яркость"
-          hint="Освещённость пещер и ночных сцен"
+          label={tr("Яркость", "Brightness")}
+          hint={tr("Освещённость пещер и ночных сцен", "Cave and night scene illumination")}
           value={value.gamma}
           min={0}
           max={1}
@@ -327,8 +329,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Эффект темноты"
-          hint="Интенсивность пульсации темноты (Warden)"
+          label={tr("Эффект темноты", "Darkness effect")}
+          hint={tr("Интенсивность пульсации темноты (Warden)", "Darkness pulsing intensity (Warden)")}
           value={value.darknessEffectScale}
           min={0}
           max={1}
@@ -338,40 +340,40 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <SwitchRow
-          label="Мягкое освещение"
-          hint="Плавные тени в углах блоков (Smooth Lighting)"
+          label={tr("Мягкое освещение", "Smooth lighting")}
+          hint={tr("Плавные тени в углах блоков (Smooth Lighting)", "Smooth shadows in block corners")}
           checked={value.ao}
           onChange={(v) => set("ao", v)}
         />
 
         <SwitchRow
-          label="Полный экран"
-          hint="Запускать игру в полноэкранном режиме"
+          label={tr("Полный экран", "Fullscreen")}
+          hint={tr("Запускать игру в полноэкранном режиме", "Launch the game in fullscreen mode")}
           checked={value.fullscreen}
           onChange={(v) => set("fullscreen", v)}
         />
 
         <SwitchRow
-          label="Вертикальная синхронизация (VSync)"
-          hint="Убирает разрывы кадра по частоте монитора"
+          label={tr("Вертикальная синхронизация (VSync)", "VSync")}
+          hint={tr("Убирает разрывы кадра по частоте монитора", "Prevents screen tearing by syncing to monitor refresh rate")}
           checked={value.enableVsync}
           onChange={(v) => set("enableVsync", v)}
         />
 
         <SwitchRow
-          label="Тени сущностей"
-          hint="Круглые тени под игроками и мобами"
+          label={tr("Тени сущностей", "Entity shadows")}
+          hint={tr("Круглые тени под игроками и мобами", "Circular shadows beneath players and mobs")}
           checked={value.entityShadows}
           onChange={(v) => set("entityShadows", v)}
         />
       </div>
 
       <div className="setting-group">
-        <div className="group-title">Звук</div>
+        <div className="group-title">{tr("Звук", "Audio")}</div>
 
         <RangeRow
-          label="Общая громкость"
-          hint="Главный уровень всех звуков"
+          label={tr("Общая громкость", "Master volume")}
+          hint={tr("Главный уровень всех звуков", "Overall level for all sounds")}
           value={value.soundMaster}
           min={0}
           max={1}
@@ -381,8 +383,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Музыка"
-          hint="Фоновый саундтрек Minecraft"
+          label={tr("Музыка", "Music")}
+          hint={tr("Фоновый саундтрек Minecraft", "Minecraft background soundtrack")}
           value={value.soundMusic}
           min={0}
           max={1}
@@ -392,8 +394,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Враждебные мобы"
-          hint="Звуки зомби, криперов и скелетов"
+          label={tr("Враждебные мобы", "Hostile creatures")}
+          hint={tr("Звуки зомби, криперов и скелетов", "Sounds of zombies, creepers, and skeletons")}
           value={value.soundHostile}
           min={0}
           max={1}
@@ -403,8 +405,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Игроки"
-          hint="Шаги, удары и действия игроков"
+          label={tr("Игроки", "Players")}
+          hint={tr("Шаги, удары и действия игроков", "Player footsteps, hits, and actions")}
           value={value.soundPlayers}
           min={0}
           max={1}
@@ -414,8 +416,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Погода"
-          hint="Дождь и раскаты грома"
+          label={tr("Погода", "Weather")}
+          hint={tr("Дождь и раскаты грома", "Rain and thunder")}
           value={value.soundWeather}
           min={0}
           max={1}
@@ -425,8 +427,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Блоки"
-          hint="Звуки ломания и установки блоков"
+          label={tr("Блоки", "Blocks")}
+          hint={tr("Звуки ломания и установки блоков", "Block breaking and placing sounds")}
           value={value.soundBlock}
           min={0}
           max={1}
@@ -436,8 +438,8 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <RangeRow
-          label="Окружение"
-          hint="Пещерные звуки и атмосфера"
+          label={tr("Окружение", "Ambient / Environment")}
+          hint={tr("Пещерные звуки и атмосфера", "Cave sounds and ambience")}
           value={value.soundAmbient}
           min={0}
           max={1}
@@ -448,11 +450,11 @@ export function OptionsEditor({ value, onChange }: Props) {
       </div>
 
       <div className="setting-group">
-        <div className="group-title">Управление и доступность</div>
+        <div className="group-title">{tr("Управление и доступность", "Controls and accessibility")}</div>
 
         <RangeRow
-          label="Чувствительность мыши"
-          hint="Скорость поворота камеры в игре"
+          label={tr("Чувствительность мыши", "Mouse sensitivity")}
+          hint={tr("Скорость поворота камеры в игре", "In-game camera turn speed")}
           value={value.mouseSensitivity}
           min={0}
           max={1}
@@ -462,29 +464,29 @@ export function OptionsEditor({ value, onChange }: Props) {
         />
 
         <SwitchRow
-          label="Прямой ввод мыши (Raw Input)"
-          hint="Отключает ускорение мыши Windows в игре"
+          label={tr("Прямой ввод мыши (Raw Input)", "Raw mouse input")}
+          hint={tr("Отключает ускорение мыши Windows в игре", "Disables Windows mouse acceleration in-game")}
           checked={value.rawMouseInput}
           onChange={(v) => set("rawMouseInput", v)}
         />
 
         <SwitchRow
-          label="Покачивание камеры"
-          hint="Плавное покачивание рук при ходьбе"
+          label={tr("Покачивание камеры", "View bobbing")}
+          hint={tr("Плавное покачивание рук при ходьбе", "Subtle hand bobbing while walking")}
           checked={value.bobView}
           onChange={(v) => set("bobView", v)}
         />
 
         <SwitchRow
-          label="Автопрыжок"
-          hint="Автоматически запрыгивать на блоки в 1 высоту"
+          label={tr("Автопрыжок", "Auto-jump")}
+          hint={tr("Автоматически запрыгивать на блоки в 1 высоту", "Automatically jump onto 1-block ledges")}
           checked={value.autoJump}
           onChange={(v) => set("autoJump", v)}
         />
 
         <SwitchRow
-          label="Субтитры"
-          hint="Текстовые подсказки звуков в углу экрана"
+          label={tr("Субтитры", "Show subtitles")}
+          hint={tr("Текстовые подсказки звуков в углу экрана", "Text captions for sounds in the corner of the screen")}
           checked={value.showSubtitles}
           onChange={(v) => set("showSubtitles", v)}
         />
