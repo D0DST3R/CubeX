@@ -511,6 +511,9 @@ export function ServersView({ onNotify }: Props) {
                   onCustomUploaded={(c) =>
                     setCustomCovers((prev) => [...prev, c])
                   }
+                  onCustomDeleted={(id) =>
+                    setCustomCovers((prev) => prev.filter((c) => c.id !== id))
+                  }
                   onError={(m) => onNotify(m, true)}
                 />
 

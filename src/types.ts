@@ -43,6 +43,7 @@ export interface LauncherConfig {
   closeOnLaunch: boolean;
   msClientId: string;
   language?: string | null;
+  discordRpc?: boolean;
   gameOptions: GameOptions;
 }
 

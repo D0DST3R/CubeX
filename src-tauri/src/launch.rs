@@ -480,6 +480,17 @@ pub async fn launch_instance(
         }
     }
 
+    {
+        let d_state = app.state::<crate::discord::DiscordState>();
+        let loader_str = format!("{:?}", instance.loader);
+        crate::discord::update_presence(
+            &d_state,
+            cfg.discord_rpc,
+            &format!("Играет в {}", instance.name),
+            &format!("Minecraft {} {}", instance.mc_version, loader_str),
+        );
+    }
+
     instance.last_played = Some(Utc::now());
     instance.ready = true;
     let _ = save_instance(&instance);
@@ -563,6 +574,16 @@ pub async fn launch_instance(
                 let _ = win.unminimize();
                 let _ = win.set_focus();
             }
+        }
+
+        if let Ok(latest_cfg) = load_config() {
+            let d_state = app_handle.state::<crate::discord::DiscordState>();
+            crate::discord::update_presence(
+                &d_state,
+                latest_cfg.discord_rpc,
+                "В меню лаунчера",
+                "CubeX Launcher",
+            );
         }
 
         let _ = app_handle.emit(

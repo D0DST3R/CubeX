@@ -1,11 +1,15 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::error::{AppResult, LauncherError};
 use crate::options_txt::GameOptions;
+
+fn default_true() -> bool {
+    true
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +25,8 @@ pub struct LauncherConfig {
     pub ms_client_id: String,
     #[serde(default)]
     pub language: Option<String>,
+    #[serde(default = "default_true")]
+    pub discord_rpc: bool,
     pub game_options: GameOptions,
 }
 
@@ -39,6 +45,7 @@ impl Default for LauncherConfig {
             close_on_launch: false,
             ms_client_id: String::new(),
             language: None,
+            discord_rpc: true,
             game_options: GameOptions::default(),
         }
     }
@@ -205,6 +212,59 @@ pub fn save_custom_cover(data_url: &str) -> AppResult<CustomCover> {
     })
 }
 
+pub fn save_cover_from_bytes(
+    bytes: &[u8],
+    content_type: Option<&str>,
+    url_hint: Option<&str>,
+) -> Option<String> {
+    if bytes.is_empty() || bytes.len() > 5 * 1024 * 1024 {
+        return None;
+    }
+    let ext = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpg"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        let ct = content_type.unwrap_or("").to_ascii_lowercase();
+        let hint = url_hint.unwrap_or("").to_ascii_lowercase();
+        if ct.contains("webp") || hint.ends_with(".webp") {
+            "webp"
+        } else if ct.contains("png") || hint.ends_with(".png") {
+            "png"
+        } else if ct.contains("jpeg") || ct.contains("jpg") || hint.ends_with(".jpg") || hint.ends_with(".jpeg") {
+            "jpg"
+        } else {
+            return None;
+        }
+    };
+
+    let dir = covers_dir();
+    fs::create_dir_all(&dir).ok()?;
+    let filename = format!("modpack-{}.{ext}", Uuid::new_v4());
+    fs::write(dir.join(&filename), bytes).ok()?;
+    Some(format!("custom:{filename}"))
+}
+
+pub fn delete_custom_cover(id: &str) -> AppResult<()> {
+    let filename = id
+        .strip_prefix("custom:")
+        .ok_or_else(|| LauncherError::Message("Базовые фоны нельзя удалить".to_string()))?;
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+    {
+        return Err(LauncherError::Message("Некорректное имя файла фона".to_string()));
+    }
+    let path = covers_dir().join(filename);
+    if path.is_file() {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
 pub fn load_config() -> AppResult<LauncherConfig> {
     let path = config_path();
     if !path.exists() {
@@ -226,4 +286,71 @@ pub fn save_config(cfg: &LauncherConfig) -> AppResult<()> {
     let raw = serde_json::to_string_pretty(cfg)?;
     fs::write(path, raw)?;
     Ok(())
+}
+
+pub fn export_launcher_profile(dest_path: &Path) -> AppResult<()> {
+    let cfg = load_config()?;
+    let file = fs::File::create(dest_path)?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+
+    zip.start_file("config.json", opts)?;
+    let raw_cfg = serde_json::to_string_pretty(&cfg)?;
+    std::io::Write::write_all(&mut zip, raw_cfg.as_bytes())?;
+
+    let cdir = covers_dir();
+    if cdir.exists() {
+        for entry in fs::read_dir(&cdir)? {
+            let entry = entry?;
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    zip.start_file(format!("covers/{name}"), opts)?;
+                    let mut f = fs::File::open(&p)?;
+                    std::io::copy(&mut f, &mut zip)?;
+                }
+            }
+        }
+    }
+    zip.finish()?;
+    Ok(())
+}
+
+pub fn import_launcher_profile(src_path: &Path) -> AppResult<LauncherConfig> {
+    let file = fs::File::open(src_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+
+    let mut cfg: LauncherConfig = {
+        let mut entry = archive.by_name("config.json").map_err(|_| {
+            LauncherError::Message("В архиве профиля не найден config.json".to_string())
+        })?;
+        let mut raw = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut raw)?;
+        serde_json::from_str(&raw)?
+    };
+
+    let current = load_config().unwrap_or_default();
+    if !cfg.instances_dir.exists() {
+        cfg.instances_dir = current.instances_dir;
+    }
+
+    let cdir = covers_dir();
+    fs::create_dir_all(&cdir)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if let Some(name) = rel_str.strip_prefix("covers/") {
+            if !name.is_empty() && !entry.is_dir() && crate::mojang::is_safe_segment(name) {
+                let mut out_f = fs::File::create(cdir.join(name))?;
+                std::io::copy(&mut entry, &mut out_f)?;
+            }
+        }
+    }
+
+    save_config(&cfg)?;
+    Ok(cfg)
 }

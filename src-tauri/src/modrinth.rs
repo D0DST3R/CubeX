@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 
-use crate::config::default_data_dir;
+use crate::config::{covers_dir, default_data_dir, save_cover_from_bytes};
 use crate::error::{AppResult, LauncherError};
 use crate::instances::{get_instance, import_instance_mrpack, Instance, ModLoader};
 use crate::mojang::{download_file, http_client, is_safe_segment};
@@ -426,10 +426,22 @@ pub fn toggle_installed_content(
 pub async fn install_modrinth_modpack(
     app: Option<&tauri::AppHandle>,
     project_id: &str,
+    icon_url: Option<&str>,
+    cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> AppResult<Instance> {
+    use std::sync::atomic::Ordering;
     use tauri::Emitter;
+    let is_cancelled = || {
+        cancel_flag
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    };
     if !is_safe_segment(project_id) {
         return Err(LauncherError::Message("Некорректный ID сборки".to_string()));
+    }
+    if is_cancelled() {
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
     }
     if let Some(a) = app {
         let _ = a.emit("modpack-install-log", "Получение информации о сборке...");
@@ -466,9 +478,68 @@ pub async fn install_modrinth_modpack(
     let tmp_dir = default_data_dir().join("temp");
     fs::create_dir_all(&tmp_dir)?;
     let tmp_path = tmp_dir.join(format!("{project_id}.mrpack"));
-    download_file(&http_client(), &file.url, &tmp_path, None).await?;
-    let res = import_instance_mrpack(app, &tmp_path, None).await;
+
+    let cancel_wait = async {
+        if cancel_flag.is_none() {
+            std::future::pending::<()>().await;
+        }
+        loop {
+            if is_cancelled() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+    };
+
+    let client = http_client();
+    tokio::select! {
+        dl_res = download_file(&client, &file.url, &tmp_path, None) => dl_res?,
+        _ = cancel_wait => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+        }
+    }
+
+    if is_cancelled() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+    }
+
+    let mut cover: Option<String> = None;
+    if let Some(u) = icon_url.map(str::trim).filter(|u| u.starts_with("https://")) {
+        if let Ok(img_resp) = http_client().get(u).send().await {
+            if img_resp.status().is_success() {
+                let ct = img_resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                if let Ok(bytes) = img_resp.bytes().await {
+                    cover = save_cover_from_bytes(&bytes, ct.as_deref(), Some(u));
+                }
+            }
+        }
+    }
+
+    if is_cancelled() {
+        let _ = fs::remove_file(&tmp_path);
+        if let Some(ref c) = cover {
+            if let Some(name) = c.strip_prefix("custom:") {
+                let _ = fs::remove_file(covers_dir().join(name));
+            }
+        }
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+    }
+
+    let res = import_instance_mrpack(app, &tmp_path, None, cover.clone(), cancel_flag).await;
     let _ = fs::remove_file(&tmp_path);
+    if res.is_err() {
+        if let Some(ref c) = cover {
+            if let Some(name) = c.strip_prefix("custom:") {
+                let _ = fs::remove_file(covers_dir().join(name));
+            }
+        }
+    }
     res
 }
 

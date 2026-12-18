@@ -20,9 +20,9 @@ function formatDownloads(n: number): string {
   return String(n);
 }
 
-function formatBytes(b: number): string {
-  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} МБ`;
-  return `${Math.max(1, Math.round(b / 1024))} КБ`;
+function formatBytes(b: number, tr: (ru: string, en: string) => string): string {
+  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} ${tr("МБ", "MB")}`;
+  return `${Math.max(1, Math.round(b / 1024))} ${tr("КБ", "KB")}`;
 }
 
 export function ModrinthModal({ instance, onClose, onNotify }: Props) {
@@ -62,7 +62,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
     }
     if (added > 0) {
       await loadInstalled();
-      onNotify(`Добавлено файлов: ${added}`);
+      onNotify(tr(`Добавлено файлов: ${added}`, `Files added: ${added}`));
     }
   });
 
@@ -197,14 +197,17 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
       <div className="modal-card modrinth-modal">
         {isDraggingFiles && (
           <div className="drop-overlay">
-            Отпустите файлы (.jar / .zip), чтобы добавить в «{targetDropType === "mod" ? "Моды" : targetDropType === "shader" ? "Шейдеры" : "Ресурспаки"}»
+            {tr(
+              `Отпустите файлы (.jar / .zip), чтобы добавить в «${targetDropType === "mod" ? "Моды" : targetDropType === "shader" ? "Шейдеры" : "Ресурспаки"}»`,
+              `Drop files (.jar / .zip) to add to "${targetDropType === "mod" ? "Mods" : targetDropType === "shader" ? "Shaders" : "Resource Packs"}"`
+            )}
           </div>
         )}
         <div className="modal-header">
           <div>
             <h2>{tr("Контент", "Content")}: {instance.name}</h2>
             <span className="muted small num">
-              {instance.mcVersion} · {instance.loader}
+              {instance.mcVersion} {instance.loader}
             </span>
           </div>
           <button className="btn icon-btn" onClick={onClose}>
@@ -335,7 +338,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                       <span className="mono small">{f.filename.replace(/\.disabled$/, "")}</span>
                       <div className="installed-right">
                         <span className="muted small num">
-                          {formatBytes(f.sizeBytes)}
+                          {formatBytes(f.sizeBytes, tr)}
                         </span>
                         <label className="switch" title={f.disabled ? tr("Включить", "Enable") : tr("Отключить", "Disable")}>
                           <input
@@ -370,7 +373,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                       <span className="mono small">{f.filename.replace(/\.disabled$/, "")}</span>
                       <div className="installed-right">
                         <span className="muted small num">
-                          {formatBytes(f.sizeBytes)}
+                          {formatBytes(f.sizeBytes, tr)}
                         </span>
                         <label className="switch" title={f.disabled ? tr("Включить", "Enable") : tr("Отключить", "Disable")}>
                           <input
@@ -407,7 +410,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                       <span className="mono small">{f.filename.replace(/\.disabled$/, "")}</span>
                       <div className="installed-right">
                         <span className="muted small num">
-                          {formatBytes(f.sizeBytes)}
+                          {formatBytes(f.sizeBytes, tr)}
                         </span>
                         <label className="switch" title={f.disabled ? tr("Включить", "Enable") : tr("Отключить", "Disable")}>
                           <input
@@ -483,7 +486,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
               })}
               <div ref={sentinelRef} style={{ height: 1 }} />
               {loadingMore && (
-                <div className="modrinth-empty muted">Загрузка...</div>
+                <div className="modrinth-empty muted">{tr("Загрузка...", "Loading...")}</div>
               )}
             </div>
           )}

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { open } from "@tauri-apps/plugin-dialog";
-import { FolderOpen, Save } from "lucide-react";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import { Download, FolderOpen, Save, Upload } from "lucide-react";
 import { api } from "../api";
 import { getDict, useLang } from "../i18n";
 import type { JavaInstallation, LauncherConfig } from "../types";
@@ -259,6 +259,74 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
               />
               <span className="slider" />
             </label>
+          </div>
+        </div>
+
+        <div className="setting-row">
+          <div className="setting-meta">
+            <div className="setting-label">{tr("Статус в Discord (Rich Presence)", "Discord Rich Presence")}</div>
+            <div className="setting-hint">{tr("Показывать в профиле Discord запущенную сборку и время игры", "Display active instance and session timer on your Discord profile")}</div>
+          </div>
+          <div className="setting-control">
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={draft.discordRpc ?? true}
+                onChange={(e) => setDraft({ ...draft, discordRpc: e.target.checked })}
+              />
+              <span className="slider" />
+            </label>
+          </div>
+        </div>
+
+        <div className="setting-row">
+          <div className="setting-meta">
+            <div className="setting-label">{tr("Профиль лаунчера", "Launcher profile")}</div>
+            <div className="setting-hint">{tr("Экспорт и импорт настроек, options.txt и обложек в один архив", "Export and import settings, options.txt, and covers as a single archive")}</div>
+          </div>
+          <div className="setting-control" style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                const dest = await save({
+                  defaultPath: "cubex-profile.zip",
+                  filters: [{ name: "CubeX Profile", extensions: ["zip"] }],
+                });
+                if (typeof dest !== "string") return;
+                try {
+                  await api.exportProfile(dest);
+                  onNotify(tr("Профиль экспортирован", "Profile exported"));
+                } catch (err) {
+                  onNotify(String(err), true);
+                }
+              }}
+            >
+              <Download size={15} />
+              {tr("Экспорт", "Export")}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                const src = await open({
+                  multiple: false,
+                  filters: [{ name: "CubeX Profile", extensions: ["zip"] }],
+                });
+                if (typeof src !== "string") return;
+                try {
+                  const imported = await api.importProfile(src);
+                  setDraft(imported);
+                  onConfigChange(imported);
+                  onNotify(tr("Профиль импортирован", "Profile imported"));
+                } catch (err) {
+                  onNotify(String(err), true);
+                }
+              }}
+            >
+              <Upload size={15} />
+              {tr("Импорт", "Import")}
+            </button>
           </div>
         </div>
       </section>

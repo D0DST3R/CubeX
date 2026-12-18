@@ -6,12 +6,12 @@ A fast, lightweight Minecraft launcher and local server manager built with Rust,
 
 ## Features
 
-- **Instances**: Create isolated modpacks with Vanilla, Fabric, Quilt, Forge, or NeoForge, custom covers, world backups, and `.mrpack` import/export.
+- **Instances**: Create isolated modpacks with Vanilla, Fabric, Quilt, Forge, or NeoForge, custom covers, world backups, playtime tracking, file integrity verification, crash log analyzer, and `.mrpack` / CurseForge `.zip` import and export.
 - **Discover Catalog**: Search and install mods, resource packs, shaders, and modpacks from Modrinth and CurseForge with parallel downloads and automatic dependency resolution.
 - **Local Servers**: Hosting-style control panel for Vanilla, Paper, Purpur, Fabric, Forge, and NeoForge servers with live console, command autocomplete, resource monitoring, `server.properties` editor, file manager, backups, auto-restart, and built-in launcher firewall.
 - **Accounts & Skins**: Microsoft and offline accounts, 3D skin and cape viewer, skin upload, and cape switching.
 - **Automatic Java Management**: Detects installed Java runtimes and downloads the required Eclipse Temurin JRE automatically when needed.
-- **Languages & Updates**: Russian and English UI with system language auto-detection, plus built-in GitHub Releases update checking.
+- **Desktop Integration & Languages**: Discord Rich Presence, system tray controls, Russian and English UI with system language auto-detection, plus built-in GitHub Releases update checking.
 
 ## Development
 
@@ -25,6 +25,10 @@ To build a release:
 ```bash
 npm run tauri build
 ```
+
+## Support
+
+If you enjoy CubeX, you can support development on [DonationAlerts](https://www.donationalerts.com/r/d0dst3r).
 
 ## License
 

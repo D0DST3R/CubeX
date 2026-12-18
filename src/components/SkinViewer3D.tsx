@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { IdleAnimation, SkinViewer } from "skinview3d";
 import steveSkinUrl from "../assets/steve.png";
+import { useLang } from "../i18n";
 
 interface Props {
   skinUrl: string | null;
@@ -9,6 +10,7 @@ interface Props {
 }
 
 export function SkinViewer3D({ skinUrl, slim = false, capeUrl = null }: Props) {
+  const { tr } = useLang();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const viewerRef = useRef<SkinViewer | null>(null);
 
@@ -68,7 +70,7 @@ export function SkinViewer3D({ skinUrl, slim = false, capeUrl = null }: Props) {
       width={240}
       height={240}
       className="skin-3d-canvas"
-      title="Потяните, чтобы повернуть скин"
+      title={tr("Потяните, чтобы повернуть скин", "Drag to rotate skin")}
     />
   );
 }

@@ -77,6 +77,10 @@ pub struct UpdateInstanceRequest {
     pub game_options: Option<GameOptions>,
     #[serde(default)]
     pub cover: Option<String>,
+    #[serde(default)]
+    pub loader: Option<ModLoader>,
+    #[serde(default)]
+    pub loader_version: Option<String>,
 }
 
 fn index_path() -> PathBuf {
@@ -267,6 +271,14 @@ pub fn update_instance(req: UpdateInstanceRequest) -> AppResult<Instance> {
     inst.game_options = req.game_options;
     if req.cover.is_some() {
         inst.cover = req.cover.filter(|c| !c.trim().is_empty());
+    }
+    if let Some(next_loader) = req.loader {
+        let next_lv = req.loader_version.filter(|s| !s.trim().is_empty());
+        if inst.loader != next_loader || inst.loader_version != next_lv {
+            inst.loader = next_loader;
+            inst.loader_version = next_lv;
+            inst.ready = false;
+        }
     }
     save_instance(&inst)?;
     Ok(inst)
@@ -492,8 +504,18 @@ pub async fn import_instance_mrpack(
     app: Option<&tauri::AppHandle>,
     src_path: &Path,
     custom_name: Option<String>,
+    cover: Option<String>,
+    cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> AppResult<Instance> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use tauri::Emitter;
+    let is_cancelled = || {
+        cancel_flag
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    };
     let emit_step = |msg: String| {
         if let Some(a) = app {
             let _ = a.emit("modpack-install-log", msg);
@@ -530,6 +552,10 @@ pub async fn import_instance_mrpack(
         (ModLoader::Vanilla, None)
     };
 
+    if is_cancelled() {
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+    }
+
     let inst_name = custom_name
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| index.name.clone());
@@ -551,11 +577,15 @@ pub async fn import_instance_mrpack(
         window_width: None,
         window_height: None,
         game_options: None,
-        cover: None,
+        cover,
     })?;
 
     emit_step("Распаковка конфигураций и файлов сборки (overrides)...".to_string());
     for i in 0..archive.len() {
+        if is_cancelled() {
+            let _ = delete_instance(&inst.id);
+            return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+        }
         let mut entry = archive.by_index(i)?;
         let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
             continue;
@@ -585,8 +615,11 @@ pub async fn import_instance_mrpack(
     }
 
     use futures_util::stream::{self, StreamExt};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+
+    if is_cancelled() {
+        let _ = delete_instance(&inst.id);
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+    }
 
     let client = crate::mojang::http_client();
     let tasks: Vec<(PathBuf, Vec<String>, Option<String>, String)> = index
@@ -619,14 +652,31 @@ pub async fn import_instance_mrpack(
     let app_arc = app.cloned();
     let client_arc = Arc::new(client);
 
-    let results: Vec<AppResult<()>> = stream::iter(tasks)
+    let cancel_arc = cancel_flag.clone();
+
+    let download_fut = stream::iter(tasks)
         .map(|(dest, urls, sha1, fname)| {
             let c = Arc::clone(&client_arc);
             let counter = Arc::clone(&done_counter);
             let app_opt = app_arc.clone();
+            let cflag = cancel_arc.clone();
             async move {
+                if cflag
+                    .as_ref()
+                    .map(|f| f.load(Ordering::Relaxed))
+                    .unwrap_or(false)
+                {
+                    return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+                }
                 let mut ok = false;
                 for url in &urls {
+                    if cflag
+                        .as_ref()
+                        .map(|f| f.load(Ordering::Relaxed))
+                        .unwrap_or(false)
+                    {
+                        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+                    }
                     if crate::mojang::download_file(&c, url, &dest, sha1.as_deref())
                         .await
                         .is_ok()
@@ -635,7 +685,7 @@ pub async fn import_instance_mrpack(
                         break;
                     }
                 }
-                if !ok {
+                if !ok && !cflag.as_ref().map(|f| f.load(Ordering::Relaxed)).unwrap_or(false) {
                     if let Some(hash) = sha1.as_deref() {
                         let lookup_url =
                             format!("https://api.modrinth.com/v2/version_file/{hash}?algorithm=sha1");
@@ -660,6 +710,13 @@ pub async fn import_instance_mrpack(
                         }
                     }
                 }
+                if cflag
+                    .as_ref()
+                    .map(|f| f.load(Ordering::Relaxed))
+                    .unwrap_or(false)
+                {
+                    return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+                }
                 let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
                 if let Some(a) = &app_opt {
                     let msg = if ok {
@@ -673,11 +730,41 @@ pub async fn import_instance_mrpack(
             }
         })
         .buffer_unordered(8)
-        .collect()
-        .await;
+        .collect::<Vec<AppResult<()>>>();
+
+    let cancel_wait = async {
+        if cancel_flag.is_none() {
+            std::future::pending::<()>().await;
+        }
+        loop {
+            if is_cancelled() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        }
+    };
+
+    let results: Vec<AppResult<()>> = tokio::select! {
+        res = download_fut => res,
+        _ = cancel_wait => {
+            let _ = delete_instance(&inst.id);
+            return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+        }
+    };
 
     for r in results {
-        r?;
+        if let Err(e) = r {
+            if is_cancelled() {
+                let _ = delete_instance(&inst.id);
+                return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+            }
+            return Err(e);
+        }
+    }
+
+    if is_cancelled() {
+        let _ = delete_instance(&inst.id);
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
     }
 
     emit_step(format!("Сборка «{}» полностью готова.", inst.name));
@@ -921,6 +1008,18 @@ pub fn delete_instance_screenshot(id: &str, filename: &str) -> AppResult<()> {
     let p = inst.path.join("screenshots").join(filename);
     if p.exists() {
         fs::remove_file(p)?;
+    }
+    Ok(())
+}
+
+pub fn delete_instance_world(id: &str, world_name: &str) -> AppResult<()> {
+    if !crate::mojang::is_safe_segment(world_name) {
+        return Err(LauncherError::Message("Некорректное имя мира".to_string()));
+    }
+    let inst = get_instance(id)?;
+    let world_dir = inst.path.join("saves").join(world_name);
+    if world_dir.exists() {
+        fs::remove_dir_all(world_dir)?;
     }
     Ok(())
 }

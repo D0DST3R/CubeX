@@ -34,6 +34,10 @@ export function ContentCatalogView({ onNotify }: Props) {
   const [modpackModalTitle, setModpackModalTitle] = useState<string | null>(null);
   const [modpackSteps, setModpackSteps] = useState<string[]>([]);
   const [modpackDone, setModpackDone] = useState(false);
+  const [modpackCancelling, setModpackCancelling] = useState(false);
+  const [modpackError, setModpackError] = useState<string | null>(null);
+  const modpackProjectIdRef = useRef<string | null>(null);
+  const modpackCancelledRef = useRef(false);
   const modpackLogRef = useRef<HTMLDivElement | null>(null);
   const sentinelRef = useRef<HTMLDivElement | null>(null);
 
@@ -145,10 +149,15 @@ export function ContentCatalogView({ onNotify }: Props) {
     setInstallingId(hit.projectId);
     try {
       if (mode === "modpack") {
+        modpackProjectIdRef.current = hit.projectId;
+        modpackCancelledRef.current = false;
+        setModpackCancelling(false);
+        setModpackError(null);
         setModpackModalTitle(hit.title);
         setModpackDone(false);
         setModpackSteps([tr(`Подготовка к установке «${hit.title}»...`, `Preparing "${hit.title}"...`)]);
-        const created = await api.modrinthInstallModpack(hit.projectId);
+        const created = await api.modrinthInstallModpack(hit.projectId, hit.iconUrl);
+        if (modpackCancelledRef.current) return;
         setInstances((prev) => [created, ...prev]);
         setInstalledKeys((prev) => [...prev, `modpack:${hit.projectId}`]);
         setModpackDone(true);
@@ -165,9 +174,36 @@ export function ContentCatalogView({ onNotify }: Props) {
         onNotify(tr(`Установлено в «${selectedInstance.name}»: ${filename}`, `Installed to "${selectedInstance.name}": ${filename}`));
       }
     } catch (e) {
-      onNotify(String(e), true);
+      const msg = String(e);
+      if (modpackCancelledRef.current || msg.includes("отменена")) {
+        setModpackModalTitle(null);
+        onNotify(tr("Установка сборки отменена", "Modpack installation cancelled"));
+      } else if (mode === "modpack") {
+        setModpackError(msg);
+        setModpackSteps((prev) => [...prev, `${tr("Ошибка", "Error")}: ${msg}`]);
+        onNotify(msg, true);
+      } else {
+        onNotify(msg, true);
+      }
     } finally {
       setInstallingId(null);
+      modpackProjectIdRef.current = null;
+    }
+  };
+
+  const handleCancelModpack = async () => {
+    const pid = modpackProjectIdRef.current;
+    if (!pid || modpackCancelling) return;
+    modpackCancelledRef.current = true;
+    setModpackCancelling(true);
+    setModpackSteps((prev) => [
+      ...prev,
+      tr("Отмена установки и удаление скачанных файлов...", "Cancelling installation and removing downloaded files..."),
+    ]);
+    try {
+      await api.cancelDownload(`modpack:${pid}`);
+    } catch {
+      // ignore
     }
   };
 
@@ -256,7 +292,7 @@ export function ContentCatalogView({ onNotify }: Props) {
                 >
                   {instances.map((inst) => (
                     <option key={inst.id} value={inst.id}>
-                      {inst.name} ({inst.mcVersion} · {inst.loader})
+                      {inst.name} ({inst.mcVersion} {inst.loader})
                     </option>
                   ))}
                 </select>
@@ -380,17 +416,31 @@ export function ContentCatalogView({ onNotify }: Props) {
                     </div>
                   ))}
                 </div>
-                {modpackDone && (
-                  <div className="modal-footer">
+                <div className="modal-footer">
+                  {!modpackDone && !modpackError ? (
+                    <button
+                      type="button"
+                      className="btn danger"
+                      disabled={modpackCancelling}
+                      onClick={handleCancelModpack}
+                    >
+                      {modpackCancelling
+                        ? tr("Отмена...", "Cancelling...")
+                        : tr("Отменить загрузку", "Cancel download")}
+                    </button>
+                  ) : (
                     <button
                       type="button"
                       className="btn primary"
-                      onClick={() => setModpackModalTitle(null)}
+                      onClick={() => {
+                        setModpackModalTitle(null);
+                        setModpackError(null);
+                      }}
                     >
-                      {tr("Готово", "Done")}
+                      {modpackError ? tr("Закрыть", "Close") : tr("Готово", "Done")}
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             </div>
           </div>,

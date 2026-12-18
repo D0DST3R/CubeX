@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Shuffle, Upload } from "lucide-react";
+import { Shuffle, Upload, X } from "lucide-react";
 import { api } from "../api";
 import { useLang } from "../i18n";
 import type { CustomCover } from "../types";
@@ -14,6 +14,7 @@ interface Props {
   customCovers: CustomCover[];
   onChange: (cover: string | null) => void;
   onCustomUploaded: (added: CustomCover) => void;
+  onCustomDeleted?: (id: string) => void;
   onError: (msg: string) => void;
 }
 
@@ -22,15 +23,19 @@ export function CoverPicker({
   customCovers,
   onChange,
   onCustomUploaded,
+  onCustomDeleted,
   onError,
 }: Props) {
   const { tr } = useLang();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [uploading, setUploading] = useState(false);
 
+  const selectableCustomCovers = customCovers.filter(
+    (c) => !c.id.startsWith("custom:modpack-")
+  );
   const allCovers = [
     ...PRESET_COVERS,
-    ...customCovers.map((c) => c.id),
+    ...selectableCustomCovers.map((c) => c.id),
   ];
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -87,16 +92,37 @@ export function CoverPicker({
         {allCovers.map((id) => {
           const url = resolveCoverUrl(id, customCovers);
           if (!url) return null;
+          const isCustom = id.startsWith("custom:");
           return (
-            <button
-              key={id}
-              type="button"
-              className={`cover-thumb ${value === id ? "active" : ""}`}
-              onClick={() => onChange(id)}
-              title={tr("Выбрать фон", "Select background")}
-            >
-              <img src={url} alt="" />
-            </button>
+            <div key={id} className="cover-thumb-wrap">
+              <button
+                type="button"
+                className={`cover-thumb ${value === id ? "active" : ""}`}
+                onClick={() => onChange(id)}
+                title={tr("Выбрать фон", "Select background")}
+              >
+                <img src={url} alt="" />
+              </button>
+              {isCustom && (
+                <button
+                  type="button"
+                  className="cover-delete-btn"
+                  title={tr("Удалить фон", "Delete background")}
+                  onClick={async (e) => {
+                    e.stopPropagation();
+                    try {
+                      await api.deleteCustomCover(id);
+                      if (value === id) onChange(null);
+                      onCustomDeleted?.(id);
+                    } catch (err) {
+                      onError(String(err));
+                    }
+                  }}
+                >
+                  <X size={10} />
+                </button>
+              )}
+            </div>
           );
         })}
       </div>

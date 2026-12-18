@@ -772,7 +772,7 @@ export function ServerPanel({
               <h1>{server.name}</h1>
             </div>
             <div className="muted small num">
-              {server.core} · {server.mcVersion} · localhost:{server.port}
+              {server.core} {server.mcVersion} localhost:{server.port}
             </div>
           </div>
         </div>
@@ -1411,6 +1411,9 @@ export function ServerPanel({
                 }
               }}
               onCustomUploaded={(c) => setCustomCovers((prev) => [...prev, c])}
+              onCustomDeleted={(id) =>
+                setCustomCovers((prev) => prev.filter((c) => c.id !== id))
+              }
               onError={(m) => onNotify(m, true)}
             />
           </div>
@@ -2560,7 +2563,7 @@ export function ServerPanel({
               <div className="setting-meta">
                 <div className="setting-label">{tr("Защита и фильтрация трафика", "Traffic protection & filtering")}</div>
                 <div className="setting-hint num">
-                  {tr(`Пропущено: ${netInfo.allowedCount} · Заблокировано: ${netInfo.blockedCount}`, `Allowed: ${netInfo.allowedCount} · Blocked: ${netInfo.blockedCount}`)}
+                  {tr(`Пропущено: ${netInfo.allowedCount} Заблокировано: ${netInfo.blockedCount}`, `Allowed: ${netInfo.allowedCount} Blocked: ${netInfo.blockedCount}`)}
                 </div>
               </div>
               <div className="setting-control">
@@ -2716,7 +2719,7 @@ export function ServerPanel({
                       <span className="mono small">{ir.ip}</span>{" "}
                       <span className="muted small">
                         ({ir.action === "block" ? tr("Заблокирован", "Blocked") : tr("Разрешён", "Allowed")})
-                        {ir.note ? ` · ${ir.note}` : ""}
+                        {ir.note ? ` ${ir.note}` : ""}
                       </span>
                     </div>
                     <button
@@ -2817,7 +2820,7 @@ export function ServerPanel({
                     <div>
                       <div className="mono small">{b.filename}</div>
                       <div className="muted small num">
-                        {formatBytes(b.sizeBytes, tr("МБ", "MB"), tr("КБ", "KB"))} · {b.createdAt}
+                        {formatBytes(b.sizeBytes, tr("МБ", "MB"), tr("КБ", "KB"))} {b.createdAt}
                       </div>
                     </div>
                     <div className="installed-right">

@@ -3,12 +3,14 @@ import { createPortal } from "react-dom";
 import {
   Check,
   ChevronDown,
+  Heart,
   Layers,
   Package,
   Server,
   Settings,
   User,
 } from "lucide-react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { api } from "./api";
 import { AccountsView } from "./components/AccountsView";
 import { BrandLogo } from "./components/BrandLogo";
@@ -16,6 +18,7 @@ import { ContentCatalogView } from "./components/ContentCatalogView";
 import { InstancesView } from "./components/InstancesView";
 import { ServersView } from "./components/ServersView";
 import { SettingsView } from "./components/SettingsView";
+import { SnowOverlay } from "./components/SnowOverlay";
 import { LangContext, getDict, resolveAppLang } from "./i18n";
 import type { AccountStore, LauncherConfig, UpdateCheckResult } from "./types";
 
@@ -38,7 +41,18 @@ export function App() {
   const [toast, setToast] = useState<Toast | null>(null);
   const [startupUpdate, setStartupUpdate] = useState<UpdateCheckResult | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [splashPhase, setSplashPhase] = useState<"enter" | "exit" | "done">("enter");
+  const [winterSnow, setWinterSnow] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const t1 = setTimeout(() => setSplashPhase("exit"), 2650);
+    const t2 = setTimeout(() => setSplashPhase("done"), 3100);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, []);
 
   const notify = (text: string, isError = false) => {
     setToast({ text, isError });
@@ -54,6 +68,7 @@ export function App() {
   };
 
   useEffect(() => {
+    api.isWinterSeason().then(setWinterSnow).catch(() => {});
     api.getSystemMemory().then(setTotalRamMb).catch(() => {});
     api.getConfig().then(setConfig).catch((e) => notify(String(e), true));
     api.getAccounts().then(setAccounts).catch(() => {});
@@ -95,13 +110,14 @@ export function App() {
   return (
     <LangContext.Provider value={{ lang, tr }}>
     <div className="app-shell">
+      {winterSnow && <SnowOverlay />}
       <header className="topbar">
         <div className="brand">
           <img src="/logo.png" alt="CubeX" className="brand-logo-img" />
           <BrandLogo />
         </div>
 
-        <nav className="topnav" aria-label="Основная навигация">
+        <nav className="topnav" aria-label={tr("Основная навигация", "Main navigation")}>
           <button
             className={`nav-btn ${tab === "instances" ? "active" : ""}`}
             onClick={() => switchTab("instances")}
@@ -139,7 +155,25 @@ export function App() {
           </button>
         </nav>
 
-        <div className="account-slot" ref={menuRef}>
+        <div className="account-slot" ref={menuRef} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <button
+            type="button"
+            className="btn icon-btn"
+            title={tr("Поддержать проект", "Support CubeX")}
+            style={{
+              color: "#ef4444",
+              width: 34,
+              height: 34,
+              padding: 0,
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              flexShrink: 0,
+            }}
+            onClick={() => openUrl("https://www.donationalerts.com/r/d0dst3r")}
+          >
+            <Heart size={16} />
+          </button>
           <button
             className="account-pill"
             onClick={() => setMenuOpen((o) => !o)}
@@ -278,6 +312,28 @@ export function App() {
           </div>,
           document.body
         )}
+      {splashPhase !== "done" && (
+        <div
+          className={`splash-overlay ${splashPhase === "exit" ? "is-exiting" : ""}`}
+          aria-hidden="true"
+        >
+          <div className="splash-bg-grid" />
+          <div className="splash-bg-glow" />
+          <div className="splash-card">
+            <div className="splash-logo-wrap">
+              <div className="splash-ring" />
+              <img src="/logo.png" alt="CubeX" className="splash-logo" />
+            </div>
+            <div className="splash-brand">
+              <BrandLogo />
+            </div>
+            <div className="splash-tagline">{tr("От игроков, для игроков", "By players, for players")}</div>
+            <div className="splash-track">
+              <div className="splash-fill" />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
     </LangContext.Provider>
   );

@@ -1,6 +1,7 @@
 mod auth;
 mod config;
 mod container;
+mod discord;
 mod error;
 mod instances;
 mod java;
@@ -21,17 +22,19 @@ use auth::{
     DeviceCodeInfo, MinecraftCape, PublicAccountStore, LIVE_REDIRECT_URI,
 };
 use config::{
-    get_system_memory_mb, list_custom_covers, load_config, save_config, save_custom_cover,
+    delete_custom_cover as remove_custom_cover, export_launcher_profile, get_system_memory_mb,
+    import_launcher_profile, list_custom_covers, load_config, save_config, save_custom_cover,
     CustomCover, LauncherConfig,
 };
 use error::AppResult;
 use instances::{
     clone_instance, create_instance, create_instance_world_backup, delete_instance,
-    delete_instance_backup, delete_instance_screenshot, export_instance_mrpack, get_instance,
-    import_instance_curseforge_zip, import_instance_mrpack, list_instance_backups,
-    list_instance_screenshots, list_instance_worlds, list_instances, read_instance_log,
-    restore_instance_backup, save_instance, update_instance, CreateInstanceRequest, Instance,
-    InstanceBackupEntry, ModLoader, ScreenshotEntry, UpdateInstanceRequest,
+    delete_instance_backup, delete_instance_screenshot, delete_instance_world,
+    export_instance_mrpack, get_instance, import_instance_curseforge_zip, import_instance_mrpack,
+    list_instance_backups, list_instance_screenshots, list_instance_worlds, list_instances,
+    read_instance_log, restore_instance_backup, save_instance, update_instance,
+    CreateInstanceRequest, Instance, InstanceBackupEntry, ModLoader, ScreenshotEntry,
+    UpdateInstanceRequest,
 };
 use java::{detect_java_installations, JavaInstallation};
 use launch::RunningState;
@@ -77,6 +80,31 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 struct DownloadCancelState(Mutex<HashMap<String, Arc<AtomicBool>>>);
 
 #[tauri::command]
+async fn is_winter_season() -> bool {
+    use chrono::Datelike;
+    let client = mojang::http_client();
+    let urls = [
+        "https://launchermeta.mojang.com/mc/game/version_manifest_v2.json",
+        "https://api.github.com/",
+    ];
+    for url in urls {
+        if let Ok(resp) = client.head(url).send().await {
+            if let Some(date_hdr) = resp.headers().get(reqwest::header::DATE) {
+                if let Ok(date_str) = date_hdr.to_str() {
+                    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(date_str) {
+                        let utc = dt.with_timezone(&chrono::Utc);
+                        let m = utc.month();
+                        let d = utc.day();
+                        return m == 12 || m == 1 || (m == 2 && d == 1);
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+#[tauri::command]
 fn get_system_memory() -> u32 {
     get_system_memory_mb()
 }
@@ -87,8 +115,31 @@ fn get_config() -> AppResult<LauncherConfig> {
 }
 
 #[tauri::command]
-fn update_config(cfg: LauncherConfig) -> AppResult<LauncherConfig> {
+fn update_config(app: AppHandle, cfg: LauncherConfig) -> AppResult<LauncherConfig> {
     save_config(&cfg)?;
+    let d_state = app.state::<discord::DiscordState>();
+    if cfg.discord_rpc {
+        discord::update_presence(&d_state, true, "В меню лаунчера", "CubeX Launcher");
+    } else {
+        discord::clear_presence(&d_state);
+    }
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn export_profile(dest_path: String) -> AppResult<()> {
+    export_launcher_profile(std::path::Path::new(&dest_path))
+}
+
+#[tauri::command]
+fn import_profile(app: AppHandle, src_path: String) -> AppResult<LauncherConfig> {
+    let cfg = import_launcher_profile(std::path::Path::new(&src_path))?;
+    let d_state = app.state::<discord::DiscordState>();
+    if cfg.discord_rpc {
+        discord::update_presence(&d_state, true, "В меню лаунчера", "CubeX Launcher");
+    } else {
+        discord::clear_presence(&d_state);
+    }
     Ok(cfg)
 }
 
@@ -469,6 +520,12 @@ async fn download_instance(app: AppHandle, instance_id: String) -> AppResult<Ins
 }
 
 #[tauri::command]
+async fn verify_instance(app: AppHandle, instance_id: String) -> AppResult<Instance> {
+    emit_log(&app, "Проверка целостности файлов сборки...");
+    download_instance(app, instance_id).await
+}
+
+#[tauri::command]
 async fn play_instance(
     app: AppHandle,
     instance_id: String,
@@ -499,8 +556,33 @@ async fn modrinth_install(
 }
 
 #[tauri::command]
-async fn modrinth_install_modpack(app: AppHandle, project_id: String) -> AppResult<Instance> {
-    install_modrinth_modpack(Some(&app), &project_id).await
+async fn modrinth_install_modpack(
+    app: AppHandle,
+    project_id: String,
+    icon_url: Option<String>,
+) -> AppResult<Instance> {
+    let key = format!("modpack:{project_id}");
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<DownloadCancelState>();
+        state
+            .0
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Arc::clone(&cancel_flag));
+    }
+    let res = install_modrinth_modpack(
+        Some(&app),
+        &project_id,
+        icon_url.as_deref(),
+        Some(cancel_flag),
+    )
+    .await;
+    {
+        let state = app.state::<DownloadCancelState>();
+        state.0.lock().unwrap().remove(&key);
+    }
+    res
 }
 
 #[tauri::command]
@@ -587,6 +669,11 @@ fn get_custom_covers() -> AppResult<Vec<CustomCover>> {
 #[tauri::command]
 fn upload_custom_cover(data_url: String) -> AppResult<CustomCover> {
     save_custom_cover(&data_url)
+}
+
+#[tauri::command]
+fn delete_custom_cover(id: String) -> AppResult<()> {
+    remove_custom_cover(&id)
 }
 
 #[tauri::command]
@@ -738,7 +825,14 @@ async fn import_mrpack(
     src_path: String,
     custom_name: Option<String>,
 ) -> AppResult<Instance> {
-    import_instance_mrpack(Some(&app), std::path::Path::new(&src_path), custom_name).await
+    import_instance_mrpack(
+        Some(&app),
+        std::path::Path::new(&src_path),
+        custom_name,
+        None,
+        None,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -776,6 +870,25 @@ fn open_inst_screenshots_folder(id: String) -> AppResult<()> {
     std::fs::create_dir_all(&dir)?;
     tauri_plugin_opener::open_path(dir, None::<&str>)
         .map_err(|e| error::LauncherError::Message(e.to_string()))
+}
+
+#[tauri::command]
+fn open_inst_world_folder(id: String, world_name: String) -> AppResult<()> {
+    if !mojang::is_safe_segment(&world_name) {
+        return Err(error::LauncherError::Message("Некорректное имя мира".to_string()));
+    }
+    let inst = get_instance(&id)?;
+    let dir = inst.path.join("saves").join(world_name);
+    if !dir.exists() {
+        return Err(error::LauncherError::Message("Мир не найден".to_string()));
+    }
+    tauri_plugin_opener::open_path(dir, None::<&str>)
+        .map_err(|e| error::LauncherError::Message(e.to_string()))
+}
+
+#[tauri::command]
+fn delete_inst_world(id: String, world_name: String) -> AppResult<()> {
+    delete_instance_world(&id, &world_name)
 }
 
 #[tauri::command]
@@ -909,18 +1022,79 @@ pub fn run() {
         .manage(DownloadCancelState::default())
         .manage(ServerManagerState::default())
         .manage(FirewallManagerState::default())
+        .manage(discord::DiscordState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|_| {
-            tauri::async_runtime::spawn(async {
+        .setup(|app| {
+            use tauri::menu::{MenuBuilder, MenuItemBuilder};
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+            let show_item = MenuItemBuilder::with_id("show", "Открыть CubeX").build(app)?;
+            let hide_item = MenuItemBuilder::with_id("hide", "Свернуть").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "Выход").build(app)?;
+            let tray_menu = MenuBuilder::new(app)
+                .items(&[&show_item, &hide_item, &quit_item])
+                .build()?;
+
+            let mut tray_builder = TrayIconBuilder::new()
+                .menu(&tray_menu)
+                .tooltip("CubeX")
+                .on_menu_event(|app, ev| match ev.id.as_ref() {
+                    "show" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                    "hide" => {
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.hide();
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, ev| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = ev
+                    {
+                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                            let _ = w.show();
+                            let _ = w.unminimize();
+                            let _ = w.set_focus();
+                        }
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _ = tray_builder.build(app);
+
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(cfg) = load_config() {
+                    if cfg.discord_rpc {
+                        let d_state = app_handle.state::<discord::DiscordState>();
+                        discord::update_presence(&d_state, true, "В меню лаунчера", "CubeX Launcher");
+                    }
+                }
                 preload_all_caches().await;
             });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            is_winter_season,
             get_system_memory,
             get_config,
             update_config,
+            export_profile,
+            import_profile,
             get_instances,
             create_new_instance,
             save_instance_changes,
@@ -933,6 +1107,8 @@ pub fn run() {
             list_inst_screenshots,
             delete_inst_screenshot,
             open_inst_screenshots_folder,
+            open_inst_world_folder,
+            delete_inst_world,
             get_instance_log,
             get_running_instances,
             stop_instance,
@@ -957,6 +1133,7 @@ pub fn run() {
             import_local_server_content,
             cancel_download,
             download_instance,
+            verify_instance,
             play_instance,
             modrinth_search,
             modrinth_install,
@@ -974,6 +1151,7 @@ pub fn run() {
             check_app_update,
             install_app_update,
             upload_custom_cover,
+            delete_custom_cover,
             set_server_cover,
             get_pc_specs,
             get_disk_free_gb,

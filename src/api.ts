@@ -28,9 +28,12 @@ import type {
 } from "./types";
 
 export const api = {
+  isWinterSeason: () => invoke<boolean>("is_winter_season"),
   getSystemMemory: () => invoke<number>("get_system_memory"),
   getConfig: () => invoke<LauncherConfig>("get_config"),
   updateConfig: (cfg: LauncherConfig) => invoke<LauncherConfig>("update_config", { cfg }),
+  exportProfile: (destPath: string) => invoke<void>("export_profile", { destPath }),
+  importProfile: (srcPath: string) => invoke<LauncherConfig>("import_profile", { srcPath }),
 
   getInstances: () => invoke<Instance[]>("get_instances"),
   createInstance: (req: {
@@ -60,6 +63,8 @@ export const api = {
     windowHeight: number | null;
     gameOptions: GameOptions | null;
     cover?: string | null;
+    loader?: ModLoader;
+    loaderVersion?: string | null;
   }) => invoke<Instance>("save_instance_changes", { req }),
 
   removeInstance: (id: string) => invoke<void>("remove_instance", { id }),
@@ -126,6 +131,8 @@ export const api = {
     invoke<void>("cancel_download", { instanceId }),
   downloadInstance: (instanceId: string) =>
     invoke<Instance>("download_instance", { instanceId }),
+  verifyInstance: (instanceId: string) =>
+    invoke<Instance>("verify_instance", { instanceId }),
   playInstance: (instanceId: string, quickPlayServer: string | null = null) =>
     invoke<void>("play_instance", { instanceId, quickPlayServer }),
 
@@ -144,8 +151,11 @@ export const api = {
       offset,
     }),
 
-  modrinthInstallModpack: (projectId: string) =>
-    invoke<Instance>("modrinth_install_modpack", { projectId }),
+  modrinthInstallModpack: (projectId: string, iconUrl?: string | null) =>
+    invoke<Instance>("modrinth_install_modpack", {
+      projectId,
+      iconUrl: iconUrl ?? null,
+    }),
 
   modrinthInstall: (
     instanceId: string,
@@ -205,6 +215,10 @@ export const api = {
     invoke<void>("delete_inst_screenshot", { id, filename }),
   openInstScreenshotsFolder: (id: string) =>
     invoke<void>("open_inst_screenshots_folder", { id }),
+  openInstWorldFolder: (id: string, worldName: string) =>
+    invoke<void>("open_inst_world_folder", { id, worldName }),
+  deleteInstWorld: (id: string, worldName: string) =>
+    invoke<void>("delete_inst_world", { id, worldName }),
 
   listInstanceContent: (
     instanceId: string,
@@ -232,6 +246,8 @@ export const api = {
     invoke<void>("install_app_update", { downloadUrl, assetName }),
   uploadCustomCover: (dataUrl: string) =>
     invoke<CustomCover>("upload_custom_cover", { dataUrl }),
+  deleteCustomCover: (id: string) =>
+    invoke<void>("delete_custom_cover", { id }),
   setServerCover: (id: string, cover: string | null) =>
     invoke<ServerConfig>("set_server_cover", { id, cover }),
   getPcSpecs: () => invoke<SystemSpecs>("get_pc_specs"),

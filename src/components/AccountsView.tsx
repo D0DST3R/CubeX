@@ -82,7 +82,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
       const next = await api.createOfflineAccount(offlineName);
       onStoreChange(next);
       setOfflineName("");
-      onNotify("Профиль добавлен");
+      onNotify(tr("Профиль добавлен", "Account added"));
     } catch (err) {
       onNotify(String(err), true);
     }

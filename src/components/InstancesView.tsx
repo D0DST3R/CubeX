@@ -17,6 +17,7 @@ import {
   Plus,
   RotateCcw,
   Settings2,
+  ShieldCheck,
   Square,
   Trash2,
   Upload,
@@ -65,6 +66,13 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   const [loading, setLoading] = useState(true);
   const [runningIds, setRunningIds] = useState<string[]>([]);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    maxHeight: number;
+    width: number;
+  } | null>(null);
 
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
@@ -186,8 +194,19 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
 
   useEffect(() => {
     const closeMenu = () => setOpenMenuId(null);
+    const handleScroll = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && target.closest?.(".card-menu")) return;
+      setOpenMenuId(null);
+    };
     document.addEventListener("click", closeMenu);
-    return () => document.removeEventListener("click", closeMenu);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("scroll", handleScroll, true);
+    return () => {
+      document.removeEventListener("click", closeMenu);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("scroll", handleScroll, true);
+    };
   }, []);
 
   useEffect(() => {
@@ -207,7 +226,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   }, [showCreate]);
 
   useEffect(() => {
-    if (!showCreate) return;
+    if (!showCreate && !editing) return;
     if (loader === "vanilla") {
       setLoaderVersions([]);
       setLoaderVersion("");
@@ -217,15 +236,18 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     let active = true;
     setLoadingLoaders(true);
     setLoaderVersions([]);
-    setLoaderVersion("");
 
     api
       .listLoaderVersions(loader, mcVersion)
       .then((list) => {
         if (!active) return;
         setLoaderVersions(list);
-        const recommended = list.find((v) => v.stable) ?? list[0];
-        setLoaderVersion(recommended?.version ?? "");
+        if (editing && editing.loader === loader && editing.loaderVersion && list.some((v) => v.version === editing.loaderVersion)) {
+          setLoaderVersion(editing.loaderVersion);
+        } else {
+          const recommended = list.find((v) => v.stable) ?? list[0];
+          setLoaderVersion(recommended?.version ?? "");
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -240,7 +262,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     return () => {
       active = false;
     };
-  }, [showCreate, loader, mcVersion]);
+  }, [showCreate, editing, loader, mcVersion]);
 
   const isDraggingMrpack = useFileDrop(
     !showCreate && !editing && !contentInstance && !backupInstance && !screenshotInstance && !downloadModalOpen,
@@ -283,6 +305,9 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   const openEditModal = (inst: Instance) => {
     setEditing(inst);
     setName(inst.name);
+    setMcVersion(inst.mcVersion);
+    setLoader(inst.loader);
+    setLoaderVersion(inst.loaderVersion ?? "");
     setCover(inst.cover ?? null);
     setCustomSettings(inst.customSettings);
     setMemoryMb(inst.memoryMb ?? config.memoryMb);
@@ -390,6 +415,8 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
         windowHeight: customSettings ? windowHeight : null,
         gameOptions: customSettings ? gameOptions : null,
         cover,
+        loader,
+        loaderVersion: loader === "vanilla" ? null : loaderVersion || null,
       });
       setEditing(null);
       await loadInstances();
@@ -497,6 +524,29 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
       setScreenshots(list);
     } catch (err) {
       onNotify(String(err), true);
+    }
+  };
+
+  const handleVerifyInstance = async (inst: Instance) => {
+    downloadCancelledRef.current = false;
+    setDownloadingId(inst.id);
+    setDownloadLogs([tr(`Проверка файлов «${inst.name}»...`, `Verifying files for "${inst.name}"...`)]);
+    setProgress({ stage: tr("Проверка...", "Verifying..."), current: 0, total: 1 });
+    setDownloadModalOpen(true);
+
+    try {
+      await api.verifyInstance(inst.id);
+      await loadInstances();
+      if (!downloadCancelledRef.current) {
+        onNotify(tr(`Файлы «${inst.name}» проверены`, `Files for "${inst.name}" verified`));
+      }
+    } catch (err) {
+      if (!downloadCancelledRef.current) {
+        setDownloadLogs((prev) => [...prev, `${tr("Ошибка", "Error")}: ${String(err)}`]);
+        onNotify(String(err), true);
+      }
+    } finally {
+      setDownloadingId(null);
     }
   };
 
@@ -665,15 +715,54 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     <button
                       className="btn icon-btn"
                       title={tr("Дополнительно", "More")}
-                      onClick={() =>
-                        setOpenMenuId((prev) => (prev === inst.id ? null : inst.id))
-                      }
+                      onClick={(e) => {
+                        if (openMenuId === inst.id) {
+                          setOpenMenuId(null);
+                          return;
+                        }
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const width = Math.min(230, Math.max(180, window.innerWidth - 24));
+                        const left = Math.max(
+                          12,
+                          Math.min(rect.right - width, window.innerWidth - width - 12)
+                        );
+                        const spaceBelow = window.innerHeight - rect.bottom - 12;
+                        const spaceAbove = rect.top - 12;
+                        if (spaceBelow >= 240 || spaceBelow >= spaceAbove) {
+                          setMenuPos({
+                            top: rect.bottom + 6,
+                            left,
+                            maxHeight: Math.max(140, spaceBelow),
+                            width,
+                          });
+                        } else {
+                          setMenuPos({
+                            bottom: window.innerHeight - rect.top + 6,
+                            left,
+                            maxHeight: Math.max(140, spaceAbove),
+                            width,
+                          });
+                        }
+                        setOpenMenuId(inst.id);
+                      }}
                     >
                       <MoreVertical size={16} />
                     </button>
 
-                    {openMenuId === inst.id && (
-                      <div className="card-menu">
+                    {openMenuId === inst.id &&
+                      menuPos &&
+                      createPortal(
+                        <div
+                          className="card-menu card-menu-portal"
+                          style={{
+                            left: menuPos.left,
+                            top: menuPos.top,
+                            bottom: menuPos.bottom,
+                            maxHeight: menuPos.maxHeight,
+                            width: menuPos.width,
+                          }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
                         <div className="card-menu-item muted num" style={{ cursor: "default", opacity: 0.85 }}>
                           <Clock size={14} />
                           {(() => {
@@ -736,6 +825,17 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           className="card-menu-item"
                           onClick={() => {
                             setOpenMenuId(null);
+                            handleVerifyInstance(inst);
+                          }}
+                        >
+                          <ShieldCheck size={14} />
+                          {tr("Проверить файлы", "Verify files")}
+                        </button>
+                        <button
+                          type="button"
+                          className="card-menu-item"
+                          onClick={() => {
+                            setOpenMenuId(null);
                             openLogViewer(inst.id, tr(`Лог: ${inst.name}`, `Log: ${inst.name}`));
                           }}
                         >
@@ -755,7 +855,8 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                           <Trash2 size={14} />
                           {tr("Удалить", "Delete")}
                         </button>
-                      </div>
+                      </div>,
+                      document.body
                     )}
                   </div>
                 </div>
@@ -804,6 +905,9 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   onCustomUploaded={(c) =>
                     setCustomCovers((prev) => [...prev, c])
                   }
+                  onCustomDeleted={(id) =>
+                    setCustomCovers((prev) => prev.filter((c) => c.id !== id))
+                  }
                   onError={(m) => onNotify(m, true)}
                 />
 
@@ -839,47 +943,6 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     </div>
 
                     <div className="field">
-                      <label>{tr("Загрузчик модов", "Mod loader")}</label>
-                      <div className="loader-chips">
-                        {LOADERS.map((l) => (
-                          <button
-                            key={l.id}
-                            type="button"
-                            className={`loader-chip ${loader === l.id ? "active" : ""}`}
-                            onClick={() => setLoader(l.id)}
-                          >
-                            {l.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {loader !== "vanilla" && (
-                      <div className="field">
-                        <label>{tr(`Версия ${loader}`, `${loader} version`)}</label>
-                        <select
-                          className="styled-select"
-                          disabled={loadingLoaders}
-                          value={loaderVersion}
-                          onChange={(e) => setLoaderVersion(e.target.value)}
-                        >
-                          {loadingLoaders ? (
-                            <option value="">{tr("Загрузка версий...", "Loading versions...")}</option>
-                          ) : loaderVersions.length === 0 ? (
-                            <option value="">{tr(`Нет доступных версий для ${mcVersion}`, `No versions available for ${mcVersion}`)}</option>
-                          ) : (
-                            loaderVersions.map((lv) => (
-                              <option key={lv.version} value={lv.version}>
-                                {lv.version}
-                                {lv.stable ? tr(" (рекомендуемая)", " (recommended)") : ""}
-                              </option>
-                            ))
-                          )}
-                        </select>
-                      </div>
-                    )}
-
-                    <div className="field">
                       <label>{tr("Папка сборки (необязательно)", "Instance folder (optional)")}</label>
                       <div className="input-with-btn">
                         <input
@@ -899,6 +962,47 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                       </div>
                     </div>
                   </>
+                )}
+
+                <div className="field">
+                  <label>{tr("Загрузчик модов", "Mod loader")}</label>
+                  <div className="loader-chips">
+                    {LOADERS.map((l) => (
+                      <button
+                        key={l.id}
+                        type="button"
+                        className={`loader-chip ${loader === l.id ? "active" : ""}`}
+                        onClick={() => setLoader(l.id)}
+                      >
+                        {l.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {loader !== "vanilla" && (
+                  <div className="field">
+                    <label>{tr(`Версия ${loader}`, `${loader} version`)}</label>
+                    <select
+                      className="styled-select"
+                      disabled={loadingLoaders}
+                      value={loaderVersion}
+                      onChange={(e) => setLoaderVersion(e.target.value)}
+                    >
+                      {loadingLoaders ? (
+                        <option value="">{tr("Загрузка версий...", "Loading versions...")}</option>
+                      ) : loaderVersions.length === 0 ? (
+                        <option value="">{tr(`Нет доступных версий для ${mcVersion}`, `No versions available for ${mcVersion}`)}</option>
+                      ) : (
+                        loaderVersions.map((lv) => (
+                          <option key={lv.version} value={lv.version}>
+                            {lv.version}
+                            {lv.stable ? tr(" (рекомендуемая)", " (recommended)") : ""}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  </div>
                 )}
 
                 <div className="switch-card">
@@ -1214,15 +1318,42 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     {instWorlds.map((w) => (
                       <div key={w} className="installed-row">
                         <span className="mono small">{w}</span>
-                        <button
-                          type="button"
-                          className="btn small-btn primary"
-                          disabled={instBackupBusy}
-                          onClick={() => handleCreateWorldBackup(w)}
-                        >
-                          <Archive size={13} />
-                          {tr("Создать бэкап", "Create backup")}
-                        </button>
+                        <div className="installed-right">
+                          <button
+                            type="button"
+                            className="btn small-btn primary"
+                            disabled={instBackupBusy}
+                            onClick={() => handleCreateWorldBackup(w)}
+                          >
+                            <Archive size={13} />
+                            {tr("Создать бэкап", "Create backup")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn icon-btn"
+                            title={tr("Открыть папку мира", "Open world folder")}
+                            onClick={() => api.openInstWorldFolder(backupInstance.id, w)}
+                          >
+                            <FolderOpen size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn icon-btn danger"
+                            title={tr("Удалить мир", "Delete world")}
+                            disabled={runningIds.includes(backupInstance.id)}
+                            onClick={async () => {
+                              try {
+                                await api.deleteInstWorld(backupInstance.id, w);
+                                setInstWorlds((prev) => prev.filter((x) => x !== w));
+                                onNotify(tr(`Мир «${w}» удалён`, `World "${w}" deleted`));
+                              } catch (err) {
+                                onNotify(String(err), true);
+                              }
+                            }}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -1240,7 +1371,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                         <div>
                           <div className="mono small">{b.worldName}</div>
                           <div className="muted small num">
-                            {(b.sizeBytes / (1024 * 1024)).toFixed(1)} {tr("МБ", "MB")} · {b.createdAt}
+                            {(b.sizeBytes / (1024 * 1024)).toFixed(1)} {tr("МБ", "MB")} {b.createdAt}
                           </div>
                         </div>
                         <div className="installed-right">
@@ -1305,7 +1436,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                       style={{ width: "100%", borderRadius: 10, maxHeight: "60vh", objectFit: "contain", background: "#000" }}
                     />
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span className="mono small muted">{previewShot.filename} · {previewShot.createdAt}</span>
+                      <span className="mono small muted">{previewShot.filename} {previewShot.createdAt}</span>
                       <button type="button" className="btn small-btn" onClick={() => setPreviewShot(null)}>
                         {tr("Назад к списку", "Back to gallery")}
                       </button>
