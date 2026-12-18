@@ -1145,6 +1145,16 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
         )));
     }
 
+    let mut sys = System::new();
+    sys.refresh_memory();
+    let avail_mb = sys.available_memory() / (1024 * 1024);
+    if avail_mb < srv.memory_mb as u64 {
+        return Err(LauncherError::Message(format!(
+            "Недостаточно свободной ОЗУ на ПК: доступно {avail_mb} МБ, требуется {} МБ",
+            srv.memory_mb
+        )));
+    }
+
     let srv = if !srv.ready {
         prepare_server_core(app, server_id).await?
     } else {
@@ -1184,7 +1194,10 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
     }
 
     cmd.arg(format!("-Xmx{}M", srv.memory_mb));
-    cmd.arg(format!("-Xms{}M", (srv.memory_mb / 2).max(512)));
+    cmd.arg(format!("-Xms{}M", srv.memory_mb));
+    if !srv.jvm_args.contains("AlwaysPreTouch") {
+        cmd.arg("-XX:+AlwaysPreTouch");
+    }
     cmd.arg(format!("-XX:ActiveProcessorCount={}", srv.cpu_threads));
     for flag in srv.jvm_args.split_whitespace() {
         cmd.arg(flag);

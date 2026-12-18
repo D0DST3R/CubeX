@@ -1027,21 +1027,6 @@ export function ServerPanel({
                 </form>
               </div>
 
-              {running && (
-                <div className="quick-cmds">
-                  {["list", "save-all", "time set day", "weather clear"].map((c) => (
-                    <button
-                      key={c}
-                      type="button"
-                      className="loader-chip mono"
-                      onClick={() => api.serverConsoleCmd(server.id, c)}
-                    >
-                      {c}
-                    </button>
-                  ))}
-                </div>
-              )}
-
               {running && joinInstances.length > 0 && (
                 <div className="input-with-btn" style={{ marginTop: 10 }}>
                   <select
@@ -1100,13 +1085,11 @@ export function ServerPanel({
                         <button
                           type="button"
                           className="btn small-btn"
-                          onClick={() => api.serverConsoleCmd(server.id, `whitelist add ${p}`)}
-                        >
-                          Whitelist +
-                        </button>
-                        <button
-                          type="button"
-                          className="btn small-btn"
+                          style={{
+                            borderColor: "rgba(250, 204, 21, 0.45)",
+                            background: "rgba(250, 204, 21, 0.12)",
+                            color: "#facc15",
+                          }}
                           onClick={() => api.serverConsoleCmd(server.id, `kick ${p}`)}
                         >
                           {tr("Кик", "Kick")}
@@ -1114,6 +1097,11 @@ export function ServerPanel({
                         <button
                           type="button"
                           className="btn small-btn danger"
+                          style={{
+                            borderColor: "rgba(248, 113, 113, 0.55)",
+                            background: "rgba(239, 68, 68, 0.16)",
+                            color: "#f87171",
+                          }}
                           onClick={() => api.serverConsoleCmd(server.id, `ban ${p}`)}
                         >
                           {tr("Бан", "Ban")}
@@ -1140,12 +1128,6 @@ export function ServerPanel({
               {tr(`Лимит: ${server.cpuThreads} из ${specs.cpuThreads} потоков`, `Limit: ${server.cpuThreads} of ${specs.cpuThreads} threads`)}
             </div>
             <Sparkline values={cpuHistory} max={100} unit="%" peakLabel={tr("Пик", "Peak")} />
-            <div className="progress-bar">
-              <div
-                className="progress-fill"
-                style={{ width: `${Math.min(100, Math.round(metrics.cpuPercent))}%` }}
-              />
-            </div>
           </div>
 
           <div className="settings-section metric-card">
@@ -1158,9 +1140,6 @@ export function ServerPanel({
             </div>
             <div className="muted small num">{tr(`Занято ${ramPct}% от выделенной ОЗУ`, `Using ${ramPct}% of allocated RAM`)}</div>
             <Sparkline values={ramHistory} max={server.memoryMb} unit={tr(" МБ", " MB")} peakLabel={tr("Пик", "Peak")} />
-            <div className="progress-bar">
-              <div className="progress-fill" style={{ width: `${ramPct}%` }} />
-            </div>
           </div>
 
           <div className="settings-section metric-card">
