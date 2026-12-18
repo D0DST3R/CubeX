@@ -106,7 +106,14 @@ pub fn detect_java_installations() -> Vec<JavaInstallation> {
         }
     }
 
-    if let Ok(output) = Command::new("where").arg("javaw").output() {
+    let mut where_cmd = Command::new("where");
+    where_cmd.arg("javaw");
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        where_cmd.creation_flags(0x08000000);
+    }
+    if let Ok(output) = where_cmd.output() {
         let text = String::from_utf8_lossy(&output.stdout);
         for line in text.lines() {
             let p = PathBuf::from(line.trim());

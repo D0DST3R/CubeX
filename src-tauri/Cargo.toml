@@ -1,6 +1,6 @@
 [package]
 name = "cubex"
-version = "0.1.2"
+version = "0.1.3"
 description = "CubeX Minecraft Launcher"
 edition = "2021"
 
