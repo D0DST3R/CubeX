@@ -144,7 +144,7 @@ pub async fn download_and_run_update(download_url: &str, asset_name: &str) -> Ap
             String::new()
         };
         let script = format!(
-            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400; {}{}",
+            "$hadDesktop = Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'CubeX.lnk'); Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400; {}; if (-not $hadDesktop) {{ $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'CubeX.lnk'; if (Test-Path $lnk) {{ Remove-Item $lnk -Force -ErrorAction SilentlyContinue }} }}{}",
             pid, install_cmd, relaunch_cmd
         );
 

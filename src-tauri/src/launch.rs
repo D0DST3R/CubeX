@@ -351,6 +351,18 @@ pub async fn launch_instance(
     );
     vars.insert("clientid", "cubex".to_string());
     vars.insert("auth_xuid", account.xuid.clone().unwrap_or_default());
+    vars.insert("user_properties", "{}".to_string());
+    vars.insert(
+        "auth_session",
+        account
+            .access_token
+            .clone()
+            .unwrap_or_else(|| "0".to_string()),
+    );
+    vars.insert(
+        "game_assets",
+        assets_dir().join("virtual").join("legacy").to_string_lossy().to_string(),
+    );
     vars.insert("library_directory", libraries_dir().to_string_lossy().to_string());
     vars.insert("classpath_separator", ";".to_string());
     vars.insert("natives_directory", natives_dir.to_string_lossy().to_string());
