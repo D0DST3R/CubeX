@@ -1,0 +1,455 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Download, Package, Search, Trash2, X } from "lucide-react";
+import { api } from "../api";
+import type { Instance, InstalledFile, ModrinthHit } from "../types";
+import { useFileDrop } from "../utils/useDragDrop";
+
+interface Props {
+  instance: Instance;
+  onClose: () => void;
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+type ModalTab = "mod" | "resourcepack" | "shader" | "installed";
+
+function formatDownloads(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+function formatBytes(b: number): string {
+  if (b >= 1024 * 1024) return `${(b / (1024 * 1024)).toFixed(1)} МБ`;
+  return `${Math.max(1, Math.round(b / 1024))} КБ`;
+}
+
+export function ModrinthModal({ instance, onClose, onNotify }: Props) {
+  const [tab, setTab] = useState<ModalTab>(
+    instance.loader === "vanilla" ? "resourcepack" : "mod"
+  );
+  const [source, setSource] = useState<"modrinth" | "curseforge">("modrinth");
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<ModrinthHit[]>([]);
+  const [totalHits, setTotalHits] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [installingId, setInstallingId] = useState<string | null>(null);
+  const [installedIds, setInstalledIds] = useState<string[]>([]);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  const [installedMods, setInstalledMods] = useState<InstalledFile[]>([]);
+  const [installedPacks, setInstalledPacks] = useState<InstalledFile[]>([]);
+  const [installedShaders, setInstalledShaders] = useState<InstalledFile[]>([]);
+  const [updatingMods, setUpdatingMods] = useState(false);
+
+  const targetDropType: "mod" | "resourcepack" | "shader" =
+    tab === "resourcepack" ? "resourcepack" : tab === "shader" ? "shader" : "mod";
+
+  const isDraggingFiles = useFileDrop(true, async (paths) => {
+    let added = 0;
+    for (const p of paths) {
+      const low = p.toLowerCase();
+      if (!low.endsWith(".jar") && !low.endsWith(".zip")) continue;
+      try {
+        await api.importLocalInstanceFile(instance.id, targetDropType, p);
+        added++;
+      } catch (err) {
+        onNotify(String(err), true);
+      }
+    }
+    if (added > 0) {
+      await loadInstalled();
+      onNotify(`Добавлено файлов: ${added}`);
+    }
+  });
+
+  const runSearch = async (
+    searchTab: "mod" | "resourcepack" | "shader",
+    q: string,
+    offset = 0,
+    append = false
+  ) => {
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setSearching(true);
+    }
+    try {
+      const res =
+        source === "curseforge"
+          ? await api.curseforgeSearch(q.trim(), searchTab, offset)
+          : await api.modrinthSearch(
+              q.trim(),
+              searchTab,
+              instance.mcVersion,
+              instance.loader,
+              offset
+            );
+      setTotalHits(res.totalHits);
+      setHits((prev) => {
+        if (!append) return res.hits;
+        const seen = new Set(prev.map((h) => h.projectId));
+        return [...prev, ...res.hits.filter((h) => !seen.has(h.projectId))];
+      });
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setSearching(false);
+      setLoadingMore(false);
+    }
+  };
+
+  const loadInstalled = async () => {
+    try {
+      const [mods, packs, shaders] = await Promise.all([
+        api.listInstanceContent(instance.id, "mod"),
+        api.listInstanceContent(instance.id, "resourcepack"),
+        api.listInstanceContent(instance.id, "shader"),
+      ]);
+      setInstalledMods(mods);
+      setInstalledPacks(packs);
+      setInstalledShaders(shaders);
+    } catch (e) {
+      onNotify(String(e), true);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === "installed") {
+      loadInstalled();
+    } else {
+      runSearch(tab, query, 0, false);
+    }
+  }, [tab, source]);
+
+  useEffect(() => {
+    if (tab === "installed") return;
+    const el = sentinelRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (
+          entries[0]?.isIntersecting &&
+          !searching &&
+          !loadingMore &&
+          hits.length < totalHits
+        ) {
+          runSearch(tab, query, hits.length, true);
+        }
+      },
+      { rootMargin: "120px" }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [tab, source, query, hits.length, totalHits, searching, loadingMore]);
+
+  const handleInstall = async (hit: ModrinthHit) => {
+    const pt =
+      tab === "resourcepack"
+        ? "resourcepack"
+        : tab === "shader"
+          ? "shader"
+          : "mod";
+    setInstallingId(hit.projectId);
+    try {
+      const filename = hit.projectId.startsWith("cf:")
+        ? await api.curseforgeInstall(instance.id, hit.projectId, pt)
+        : await api.modrinthInstall(instance.id, hit.projectId, pt);
+      setInstalledIds((prev) => [...prev, hit.projectId]);
+      onNotify(`Установлено: ${filename}`);
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setInstallingId(null);
+    }
+  };
+
+  const handleDeleteFile = async (
+    type: "mod" | "resourcepack" | "shader",
+    filename: string
+  ) => {
+    try {
+      await api.deleteInstanceContent(instance.id, type, filename);
+      await loadInstalled();
+      onNotify(`Удалено: ${filename}`);
+    } catch (e) {
+      onNotify(String(e), true);
+    }
+  };
+
+  return createPortal(
+    <div className="modal-backdrop">
+      <div className="modal-card modrinth-modal">
+        {isDraggingFiles && (
+          <div className="drop-overlay">
+            Отпустите файлы (.jar / .zip), чтобы добавить в «{targetDropType === "mod" ? "Моды" : targetDropType === "shader" ? "Шейдеры" : "Ресурспаки"}»
+          </div>
+        )}
+        <div className="modal-header">
+          <div>
+            <h2>Контент: {instance.name}</h2>
+            <span className="muted small num">
+              {instance.mcVersion} · {instance.loader}
+            </span>
+          </div>
+          <button className="btn icon-btn" onClick={onClose}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="modal-body">
+          <div className="modrinth-toolbar">
+            <div className="segmented">
+              <button
+                type="button"
+                className={`seg-btn ${tab === "mod" ? "active" : ""}`}
+                onClick={() => setTab("mod")}
+              >
+                Моды
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${tab === "resourcepack" ? "active" : ""}`}
+                onClick={() => setTab("resourcepack")}
+              >
+                Ресурспаки
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${tab === "shader" ? "active" : ""}`}
+                onClick={() => setTab("shader")}
+              >
+                Шейдеры
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${tab === "installed" ? "active" : ""}`}
+                onClick={() => setTab("installed")}
+              >
+                Установлено
+              </button>
+            </div>
+
+            {tab !== "installed" && (
+              <>
+                <div className="segmented">
+                  <button
+                    type="button"
+                    className={`seg-btn ${source === "modrinth" ? "active" : ""}`}
+                    onClick={() => setSource("modrinth")}
+                  >
+                    Modrinth
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn ${source === "curseforge" ? "active" : ""}`}
+                    onClick={() => setSource("curseforge")}
+                  >
+                    CurseForge
+                  </button>
+                </div>
+                <form
+                className="modrinth-search"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runSearch(tab, query);
+                }}
+              >
+                <input
+                  type="text"
+                  placeholder={
+                    tab === "mod"
+                      ? "Поиск модов на Modrinth..."
+                      : "Поиск ресурспаков на Modrinth..."
+                  }
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+                <button type="submit" className="btn icon-btn" title="Искать">
+                  <Search size={16} />
+                </button>
+              </form>
+              </>
+            )}
+          </div>
+
+          {tab === "mod" && instance.loader === "vanilla" && (
+            <div className="modrinth-notice">
+              Для установки модов создайте сборку с загрузчиком (Fabric, Forge, NeoForge или Quilt). На Vanilla работают только ресурспаки.
+            </div>
+          )}
+
+          {tab === "installed" ? (
+            <div className="installed-lists">
+              <div className="view-header">
+                <div className="group-title">Моды ({installedMods.length})</div>
+                {instance.loader !== "vanilla" && installedMods.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn small-btn"
+                    disabled={updatingMods}
+                    onClick={async () => {
+                      setUpdatingMods(true);
+                      try {
+                        const count = await api.updateInstMods(instance.id);
+                        await loadInstalled();
+                        onNotify(
+                          count > 0
+                            ? `Обновлено модов: ${count}`
+                            : "Все моды уже актуальной версии"
+                        );
+                      } catch (e) {
+                        onNotify(String(e), true);
+                      } finally {
+                        setUpdatingMods(false);
+                      }
+                    }}
+                  >
+                    {updatingMods ? "Проверка..." : "Обновить моды"}
+                  </button>
+                )}
+              </div>
+              {installedMods.length === 0 ? (
+                <p className="muted small">Нет установленных модов</p>
+              ) : (
+                <div className="installed-items">
+                  {installedMods.map((f) => (
+                    <div key={f.filename} className="installed-row">
+                      <span className="mono small">{f.filename}</span>
+                      <div className="installed-right">
+                        <span className="muted small num">
+                          {formatBytes(f.sizeBytes)}
+                        </span>
+                        <button
+                          className="btn icon-btn danger"
+                          title="Удалить файл"
+                          onClick={() => handleDeleteFile("mod", f.filename)}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="group-title" style={{ marginTop: 12 }}>
+                Ресурспаки ({installedPacks.length})
+              </div>
+              {installedPacks.length === 0 ? (
+                <p className="muted small">Нет установленных ресурспаков</p>
+              ) : (
+                <div className="installed-items">
+                  {installedPacks.map((f) => (
+                    <div key={f.filename} className="installed-row">
+                      <span className="mono small">{f.filename}</span>
+                      <div className="installed-right">
+                        <span className="muted small num">
+                          {formatBytes(f.sizeBytes)}
+                        </span>
+                        <button
+                          className="btn icon-btn danger"
+                          title="Удалить файл"
+                          onClick={() =>
+                            handleDeleteFile("resourcepack", f.filename)
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="group-title" style={{ marginTop: 12 }}>
+                Шейдеры ({installedShaders.length})
+              </div>
+              {installedShaders.length === 0 ? (
+                <p className="muted small">Нет установленных шейдеров</p>
+              ) : (
+                <div className="installed-items">
+                  {installedShaders.map((f) => (
+                    <div key={f.filename} className="installed-row">
+                      <span className="mono small">{f.filename}</span>
+                      <div className="installed-right">
+                        <span className="muted small num">
+                          {formatBytes(f.sizeBytes)}
+                        </span>
+                        <button
+                          className="btn icon-btn danger"
+                          title="Удалить файл"
+                          onClick={() =>
+                            handleDeleteFile("shader", f.filename)
+                          }
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : searching ? (
+            <div className="modrinth-empty muted">Поиск на Modrinth...</div>
+          ) : hits.length === 0 ? (
+            <div className="modrinth-empty muted">Ничего не найдено</div>
+          ) : (
+            <div className="modrinth-list">
+              {hits.map((hit) => {
+                const isInstalling = installingId === hit.projectId;
+                const isDone = installedIds.includes(hit.projectId);
+                return (
+                  <div key={hit.projectId} className="modrinth-item">
+                    <div className="modrinth-icon">
+                      {hit.iconUrl ? (
+                        <img src={hit.iconUrl} alt="" />
+                      ) : (
+                        <Package size={20} className="muted" />
+                      )}
+                    </div>
+                    <div className="modrinth-info">
+                      <div className="modrinth-title">
+                        <span>{hit.title}</span>
+                        <span className="muted small">от {hit.author}</span>
+                      </div>
+                      <div className="modrinth-desc">{hit.description}</div>
+                    </div>
+                    <div className="modrinth-action">
+                      <span className="muted small num">
+                        {formatDownloads(hit.downloads)}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={
+                          isInstalling ||
+                          (tab === "mod" && instance.loader === "vanilla")
+                        }
+                        onClick={() => handleInstall(hit)}
+                      >
+                        <Download size={14} />
+                        {isInstalling
+                          ? "Загрузка..."
+                          : isDone
+                            ? "Установлено"
+                            : "Установить"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={sentinelRef} style={{ height: 1 }} />
+              {loadingMore && (
+                <div className="modrinth-empty muted">Загрузка...</div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}

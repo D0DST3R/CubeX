@@ -1,0 +1,399 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { listen } from "@tauri-apps/api/event";
+import { Download, Package, Search } from "lucide-react";
+import { api } from "../api";
+import type { Instance, ModrinthHit } from "../types";
+
+interface Props {
+  onNotify: (msg: string, isError?: boolean) => void;
+}
+
+function formatDownloads(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(n);
+}
+
+export function ContentCatalogView({ onNotify }: Props) {
+  const [mode, setMode] = useState<"mod" | "resourcepack" | "shader" | "modpack">("mod");
+  const [source, setSource] = useState<"modrinth" | "curseforge">("modrinth");
+  const [instances, setInstances] = useState<Instance[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [loadingInstances, setLoadingInstances] = useState(true);
+
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<ModrinthHit[]>([]);
+  const [totalHits, setTotalHits] = useState(0);
+  const [searching, setSearching] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [installingId, setInstallingId] = useState<string | null>(null);
+  const [installedKeys, setInstalledKeys] = useState<string[]>([]);
+  const [modpackModalTitle, setModpackModalTitle] = useState<string | null>(null);
+  const [modpackSteps, setModpackSteps] = useState<string[]>([]);
+  const [modpackDone, setModpackDone] = useState(false);
+  const modpackLogRef = useRef<HTMLDivElement | null>(null);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const u = listen<string>("modpack-install-log", (ev) => {
+      setModpackSteps((prev) => [...prev, ev.payload]);
+    });
+    return () => {
+      u.then((fn) => fn());
+    };
+  }, []);
+
+  useEffect(() => {
+    if (modpackLogRef.current) {
+      modpackLogRef.current.scrollTop = modpackLogRef.current.scrollHeight;
+    }
+  }, [modpackSteps]);
+
+  useEffect(() => {
+    api
+      .getInstances()
+      .then((list) => {
+        setInstances(list);
+        if (list.length > 0) {
+          const preferred =
+            mode === "mod"
+              ? list.find((i) => i.loader !== "vanilla") ?? list[0]
+              : list[0];
+          setSelectedId(preferred.id);
+        }
+      })
+      .catch((e) => onNotify(String(e), true))
+      .finally(() => setLoadingInstances(false));
+  }, [mode]);
+
+  const selectedInstance = instances.find((i) => i.id === selectedId) ?? null;
+
+  const fetchPage = async (
+    inst: Instance | null,
+    q: string,
+    offset: number,
+    append: boolean
+  ) => {
+    if (mode !== "modpack" && !inst) return;
+    if (append) {
+      setLoadingMore(true);
+    } else {
+      setSearching(true);
+    }
+    try {
+      const useCf = mode !== "modpack" && source === "curseforge";
+      const res = useCf
+        ? await api.curseforgeSearch(q.trim(), mode as "mod" | "resourcepack" | "shader", offset)
+        : await api.modrinthSearch(
+            q.trim(),
+            mode,
+            mode === "modpack" ? "" : inst?.mcVersion ?? "",
+            mode === "modpack" ? "vanilla" : inst?.loader ?? "vanilla",
+            offset
+          );
+      setTotalHits(res.totalHits);
+      setHits((prev) => {
+        if (!append) return res.hits;
+        const seen = new Set(prev.map((h) => h.projectId));
+        return [...prev, ...res.hits.filter((h) => !seen.has(h.projectId))];
+      });
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setSearching(false);
+      setLoadingMore(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mode === "modpack" && source === "curseforge") {
+      setSource("modrinth");
+      return;
+    }
+    if (mode === "modpack" || selectedInstance) {
+      fetchPage(selectedInstance, query, 0, false);
+    } else {
+      setHits([]);
+      setTotalHits(0);
+    }
+  }, [selectedId, mode, source, instances.length]);
+
+  useEffect(() => {
+    const el = sentinelRef.current;
+    if (!el) return;
+    const obs = new IntersectionObserver(
+      (entries) => {
+        if (
+          entries[0]?.isIntersecting &&
+          !searching &&
+          !loadingMore &&
+          hits.length < totalHits
+        ) {
+          fetchPage(selectedInstance, query, hits.length, true);
+        }
+      },
+      { rootMargin: "160px" }
+    );
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [hits.length, totalHits, searching, loadingMore, selectedId, mode, source, query]);
+
+  const handleInstall = async (hit: ModrinthHit) => {
+    setInstallingId(hit.projectId);
+    try {
+      if (mode === "modpack") {
+        setModpackModalTitle(hit.title);
+        setModpackDone(false);
+        setModpackSteps([`Подготовка к установке «${hit.title}»...`]);
+        const created = await api.modrinthInstallModpack(hit.projectId);
+        setInstances((prev) => [created, ...prev]);
+        setInstalledKeys((prev) => [...prev, `modpack:${hit.projectId}`]);
+        setModpackDone(true);
+        onNotify(`Сборка «${created.name}» скачана и добавлена во вкладку «Сборки»`);
+      } else {
+        if (!selectedInstance) return;
+        const filename = hit.projectId.startsWith("cf:")
+          ? await api.curseforgeInstall(selectedInstance.id, hit.projectId, mode)
+          : await api.modrinthInstall(selectedInstance.id, hit.projectId, mode);
+        setInstalledKeys((prev) => [
+          ...prev,
+          `${selectedInstance.id}:${hit.projectId}`,
+        ]);
+        onNotify(`Установлено в «${selectedInstance.name}»: ${filename}`);
+      }
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setInstallingId(null);
+    }
+  };
+
+  return (
+    <div className="view-container">
+      <div className="view-header">
+        <div>
+          <h1>Дополнения</h1>
+          <p className="muted">
+            Выберите сборку и установите нужный файл в один клик
+          </p>
+        </div>
+        <div className="server-panel-actions">
+          <div className="segmented">
+            <button
+              type="button"
+              className={`seg-btn ${mode === "mod" ? "active" : ""}`}
+              onClick={() => setMode("mod")}
+            >
+              Моды
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${mode === "resourcepack" ? "active" : ""}`}
+              onClick={() => setMode("resourcepack")}
+            >
+              Ресурспаки
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${mode === "shader" ? "active" : ""}`}
+              onClick={() => setMode("shader")}
+            >
+              Шейдеры
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${mode === "modpack" ? "active" : ""}`}
+              onClick={() => setMode("modpack")}
+            >
+              Сборки
+            </button>
+          </div>
+          {mode !== "modpack" && (
+            <div className="segmented">
+              <button
+                type="button"
+                className={`seg-btn ${source === "modrinth" ? "active" : ""}`}
+                onClick={() => setSource("modrinth")}
+              >
+                Modrinth
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${source === "curseforge" ? "active" : ""}`}
+                onClick={() => setSource("curseforge")}
+              >
+                CurseForge
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {loadingInstances && mode !== "modpack" ? (
+        <div className="empty-state">Загрузка сборок...</div>
+      ) : instances.length === 0 && mode !== "modpack" ? (
+        <div className="empty-state">
+          <Package size={40} className="empty-icon" />
+          <h2>Сборок пока нет</h2>
+          <p className="muted">
+            Создайте сборку во вкладке «Сборки» или скачайте готовую на вкладке «Сборки» здесь.
+          </p>
+        </div>
+      ) : (
+        <>
+          <div className="catalog-controls">
+            {mode !== "modpack" && (
+              <div className="catalog-target">
+                <label htmlFor="target-instance">Устанавливать в сборку</label>
+                <select
+                  id="target-instance"
+                  className="styled-select"
+                  value={selectedId}
+                  onChange={(e) => setSelectedId(e.target.value)}
+                >
+                  {instances.map((inst) => (
+                    <option key={inst.id} value={inst.id}>
+                      {inst.name} ({inst.mcVersion} · {inst.loader})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <form
+              className="catalog-search"
+              onSubmit={(e) => {
+                e.preventDefault();
+                fetchPage(selectedInstance, query, 0, false);
+              }}
+            >
+              <input
+                type="text"
+                placeholder={
+                  mode === "modpack"
+                    ? "Поиск готовых сборок..."
+                    : source === "curseforge"
+                      ? "Поиск или ссылка на CurseForge..."
+                      : mode === "mod"
+                        ? "Поиск модов..."
+                        : mode === "shader"
+                          ? "Поиск шейдеров..."
+                          : "Поиск ресурспаков..."
+                }
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              <button type="submit" className="btn icon-btn" title="Искать">
+                <Search size={16} />
+              </button>
+            </form>
+          </div>
+
+          {mode === "mod" && selectedInstance?.loader === "vanilla" && (
+            <div className="modrinth-notice">
+              Выбрана сборка на Vanilla без загрузчика модов. Выберите сборку с Fabric, Forge, NeoForge или Quilt, чтобы устанавливать моды.
+            </div>
+          )}
+
+          {searching ? (
+            <div className="modrinth-empty muted">Поиск...</div>
+          ) : hits.length === 0 ? (
+            <div className="modrinth-empty muted">Ничего не найдено</div>
+          ) : (
+            <div className="catalog-list">
+              {hits.map((hit) => {
+                const isInstalling = installingId === hit.projectId;
+                const isDone =
+                  mode === "modpack"
+                    ? installedKeys.includes(`modpack:${hit.projectId}`)
+                    : selectedInstance &&
+                      installedKeys.includes(
+                        `${selectedInstance.id}:${hit.projectId}`
+                      );
+                return (
+                  <div key={hit.projectId} className="modrinth-item">
+                    <div className="modrinth-icon">
+                      {hit.iconUrl ? (
+                        <img src={hit.iconUrl} alt="" />
+                      ) : (
+                        <Package size={20} className="muted" />
+                      )}
+                    </div>
+                    <div className="modrinth-info">
+                      <div className="modrinth-title">
+                        <span>{hit.title}</span>
+                        <span className="muted small">от {hit.author}</span>
+                      </div>
+                      <div className="modrinth-desc">{hit.description}</div>
+                    </div>
+                    <div className="modrinth-action">
+                      <span className="muted small num">
+                        {formatDownloads(hit.downloads)}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={
+                          isInstalling ||
+                          (mode !== "modpack" &&
+                            (!selectedInstance ||
+                              (mode === "mod" &&
+                                selectedInstance.loader === "vanilla")))
+                        }
+                        onClick={() => handleInstall(hit)}
+                      >
+                        <Download size={14} />
+                        {isInstalling
+                          ? "Загрузка..."
+                          : isDone
+                            ? "Установлено"
+                            : "Установить"}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={sentinelRef} style={{ height: 1 }} />
+              {loadingMore && (
+                <div className="modrinth-empty muted">Загрузка...</div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {modpackModalTitle !== null &&
+        createPortal(
+          <div className="modal-backdrop">
+            <div className="modal-card download-modal">
+              <div className="modal-header">
+                <h2>Установка сборки: {modpackModalTitle}</h2>
+              </div>
+              <div className="modal-body">
+                <div className="download-log-box mono" ref={modpackLogRef}>
+                  {modpackSteps.map((s, i) => (
+                    <div key={i} className="log-line">
+                      {s}
+                    </div>
+                  ))}
+                </div>
+                {modpackDone && (
+                  <div className="modal-footer">
+                    <button
+                      type="button"
+                      className="btn primary"
+                      onClick={() => setModpackModalTitle(null)}
+                    >
+                      Готово
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+}

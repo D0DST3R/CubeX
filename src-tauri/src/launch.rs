@@ -1,0 +1,493 @@
+use chrono::Utc;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{self, BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager};
+use zip::ZipArchive;
+
+use crate::auth::Account;
+use crate::config::{assets_dir, libraries_dir, load_config, versions_dir};
+use crate::error::{AppResult, LauncherError};
+use crate::instances::{get_instance, save_instance};
+use crate::java::detect_java_installations;
+use crate::mojang::{
+    download_version_resources, ensure_loader_meta, ensure_vanilla_meta, maven_coord_to_path,
+    rule_allows_current_os, VersionMeta,
+};
+
+#[derive(Default)]
+pub struct RunningState(pub Mutex<HashSet<String>>);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceExitEvent {
+    pub instance_id: String,
+    pub exit_code: i32,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceStartedEvent {
+    pub instance_id: String,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceLogEvent {
+    pub instance_id: String,
+    pub line: String,
+}
+
+fn extract_natives(jars: &[PathBuf], natives_dir: &Path) -> AppResult<()> {
+    if natives_dir.exists() {
+        let _ = fs::remove_dir_all(natives_dir);
+    }
+    fs::create_dir_all(natives_dir)?;
+
+    for jar_path in jars {
+        if !jar_path.exists() {
+            continue;
+        }
+        let file = fs::File::open(jar_path)?;
+        let mut archive = ZipArchive::new(file)?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            let name = entry.name().to_string();
+            if entry.is_dir() || name.starts_with("META-INF/") {
+                continue;
+            }
+            if let Some(file_name) = Path::new(&name).file_name() {
+                let out_path = natives_dir.join(file_name);
+                let mut out_file = fs::File::create(out_path)?;
+                io::copy(&mut entry, &mut out_file)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_classpath(vanilla: &VersionMeta, extra: Option<&VersionMeta>) -> AppResult<String> {
+    let mut paths: Vec<PathBuf> = Vec::new();
+
+    let mut libs = vanilla.libraries.clone();
+    if let Some(ext) = extra {
+        libs.extend(ext.libraries.clone());
+    }
+
+    for lib in libs {
+        if !rule_allows_current_os(&lib.rules) {
+            continue;
+        }
+        let rel = lib
+            .downloads
+            .as_ref()
+            .and_then(|d| d.artifact.as_ref())
+            .and_then(|a| a.path.clone())
+            .or_else(|| maven_coord_to_path(&lib.name));
+
+        if let Some(r) = rel {
+            let p = libraries_dir().join(r);
+            if p.exists() && !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+    }
+
+    let skip_vanilla_jar = extra
+        .and_then(|e| e.arguments.as_ref())
+        .and_then(|a| a.jvm.as_ref())
+        .map(|list| {
+            list.iter().any(|v| {
+                v.as_str()
+                    .map(|s| s.contains("ignoreList") || s.contains("BootstrapLauncher"))
+                    .unwrap_or(false)
+            })
+        })
+        .unwrap_or(false)
+        || extra
+            .map(|e| e.main_class.contains("BootstrapLauncher"))
+            .unwrap_or(false);
+
+    if !skip_vanilla_jar {
+        let client_jar = versions_dir()
+            .join(&vanilla.id)
+            .join(format!("{}.jar", vanilla.id));
+        paths.push(client_jar);
+    }
+
+    let joined = paths
+        .into_iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect::<Vec<_>>()
+        .join(";");
+
+    Ok(joined)
+}
+
+pub(crate) async fn pick_or_install_java(
+    preferred: Option<&str>,
+    required_major: u32,
+) -> AppResult<(String, u32)> {
+    if let Some(path) = preferred {
+        if !path.trim().is_empty() && Path::new(path).exists() {
+            let major = crate::java::probe_java(Path::new(path))
+                .map(|j| j.major)
+                .unwrap_or(required_major);
+            return Ok((path.to_string(), major));
+        }
+    }
+
+    let installed = detect_java_installations();
+    if let Some(exact) = installed.iter().find(|j| j.major == required_major) {
+        return Ok((exact.path.clone(), exact.major));
+    }
+
+    let installed_rt = crate::java::ensure_java_runtime(required_major).await?;
+    Ok((installed_rt.path, installed_rt.major))
+}
+
+fn replace_vars(input: &str, vars: &HashMap<&str, String>) -> String {
+    let mut out = input.to_string();
+    for (k, v) in vars {
+        out = out.replace(&format!("${{{k}}}"), v);
+    }
+    out
+}
+
+fn collect_game_args(
+    vanilla: &VersionMeta,
+    extra: Option<&VersionMeta>,
+    vars: &HashMap<&str, String>,
+) -> Vec<String> {
+    let mut args = Vec::new();
+
+    if let Some(legacy) = &vanilla.minecraft_arguments {
+        for part in legacy.split_whitespace() {
+            args.push(replace_vars(part, vars));
+        }
+        return args;
+    }
+
+    let mut raw_entries = Vec::new();
+    if let Some(g) = vanilla.arguments.as_ref().and_then(|a| a.game.as_ref()) {
+        raw_entries.extend(g.iter().cloned());
+    }
+    if let Some(ext) = extra {
+        if let Some(g) = ext.arguments.as_ref().and_then(|a| a.game.as_ref()) {
+            raw_entries.extend(g.iter().cloned());
+        }
+    }
+
+    for item in raw_entries {
+        if let Some(s) = item.as_str() {
+            args.push(replace_vars(s, vars));
+        }
+    }
+
+    args
+}
+
+pub async fn launch_instance(
+    app: &AppHandle,
+    instance_id: &str,
+    account: &Account,
+) -> AppResult<()> {
+    {
+        let running = app.state::<RunningState>();
+        let guard = running.0.lock().unwrap();
+        if guard.contains(instance_id) {
+            return Err(LauncherError::Message(
+                "Эта сборка уже запущена".to_string(),
+            ));
+        }
+    }
+
+    let cfg = load_config()?;
+    let mut instance = get_instance(instance_id)?;
+
+    let options_to_apply = if instance.custom_settings {
+        instance
+            .game_options
+            .clone()
+            .unwrap_or_else(|| cfg.game_options.clone())
+    } else {
+        cfg.game_options.clone()
+    };
+    options_to_apply.write_to_file(&instance.path.join("options.txt"))?;
+
+    let vanilla = ensure_vanilla_meta(&instance.mc_version).await?;
+    let extra = ensure_loader_meta(
+        Some(app),
+        &instance.mc_version,
+        &instance.loader,
+        instance.loader_version.as_deref(),
+    )
+    .await?;
+
+    let native_jars = download_version_resources(app, &vanilla, extra.as_ref(), None).await?;
+
+    let natives_dir = instance.path.join("natives");
+    extract_natives(&native_jars, &natives_dir)?;
+
+    let required_java = vanilla
+        .java_version
+        .as_ref()
+        .map(|j| j.major_version)
+        .unwrap_or(8);
+
+    let java_pref = if instance.custom_settings {
+        instance.java_path.as_deref().or(cfg.java_path.as_deref())
+    } else {
+        cfg.java_path.as_deref()
+    };
+    let (java_bin, found_major) = pick_or_install_java(java_pref, required_java).await?;
+
+    let sys_ram = crate::config::get_system_memory_mb();
+    let memory_mb = if instance.custom_settings {
+        instance.memory_mb.unwrap_or(cfg.memory_mb)
+    } else {
+        cfg.memory_mb
+    }
+    .clamp(512, sys_ram.max(1024));
+
+    let jvm_args_str = if instance.custom_settings {
+        instance
+            .jvm_args
+            .clone()
+            .unwrap_or_else(|| cfg.jvm_args.clone())
+    } else {
+        cfg.jvm_args.clone()
+    };
+
+    let win_w = if instance.custom_settings {
+        instance.window_width.unwrap_or(cfg.window_width)
+    } else {
+        cfg.window_width
+    }
+    .max(320);
+    let win_h = if instance.custom_settings {
+        instance.window_height.unwrap_or(cfg.window_height)
+    } else {
+        cfg.window_height
+    }
+    .max(240);
+
+    let classpath = collect_classpath(&vanilla, extra.as_ref())?;
+    let asset_index_id = vanilla
+        .asset_index
+        .as_ref()
+        .map(|a| a.id.clone())
+        .unwrap_or_else(|| "legacy".to_string());
+
+    let user_type = match account.account_type {
+        crate::auth::AccountType::Microsoft => "msa",
+        crate::auth::AccountType::Offline => "legacy",
+    };
+
+    let version_id = extra
+        .as_ref()
+        .map(|e| e.id.clone())
+        .unwrap_or_else(|| vanilla.id.clone());
+
+    let mut vars: HashMap<&str, String> = HashMap::new();
+    vars.insert("auth_player_name", account.username.clone());
+    vars.insert("version_name", version_id.clone());
+    vars.insert("game_directory", instance.path.to_string_lossy().to_string());
+    vars.insert("assets_root", assets_dir().to_string_lossy().to_string());
+    vars.insert("assets_index_name", asset_index_id);
+    vars.insert("auth_uuid", account.uuid.replace('-', ""));
+    vars.insert(
+        "auth_access_token",
+        account
+            .access_token
+            .clone()
+            .unwrap_or_else(|| "0".to_string()),
+    );
+    vars.insert("user_type", user_type.to_string());
+    vars.insert(
+        "version_type",
+        vanilla
+            .version_type
+            .clone()
+            .unwrap_or_else(|| "release".to_string()),
+    );
+    vars.insert("clientid", "cubex".to_string());
+    vars.insert("auth_xuid", account.xuid.clone().unwrap_or_default());
+    vars.insert("library_directory", libraries_dir().to_string_lossy().to_string());
+    vars.insert("classpath_separator", ";".to_string());
+    vars.insert("natives_directory", natives_dir.to_string_lossy().to_string());
+    vars.insert("launcher_name", "CubeX".to_string());
+    vars.insert("launcher_version", "0.1.0".to_string());
+
+    let main_class = extra
+        .as_ref()
+        .map(|e| e.main_class.clone())
+        .unwrap_or_else(|| vanilla.main_class.clone());
+
+    let log_path = instance.path.join("latest_launch.log");
+    let mut header = format!(
+        "[CubeX] Запуск сборки «{}» (Minecraft {}, Java {}: {})\n",
+        instance.name, instance.mc_version, found_major, java_bin
+    );
+    if found_major < required_java {
+        header.push_str(&format!(
+            "[CubeX] ВНИМАНИЕ: Для Minecraft {} требуется Java {}, а используется Java {}!\n",
+            instance.mc_version, required_java, found_major
+        ));
+    }
+    fs::write(&log_path, &header)?;
+
+    let mut cmd = Command::new(&java_bin);
+    cmd.current_dir(&instance.path);
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+
+    cmd.arg(format!("-Xmx{memory_mb}M"));
+    cmd.arg(format!("-Xms{}M", (memory_mb / 2).max(512)));
+    for arg in jvm_args_str.split_whitespace() {
+        cmd.arg(arg);
+    }
+
+    if let Some(ext) = &extra {
+        if let Some(jvm_list) = ext.arguments.as_ref().and_then(|a| a.jvm.as_ref()) {
+            let mut skip_next = false;
+            for item in jvm_list {
+                if let Some(s) = item.as_str() {
+                    if skip_next {
+                        skip_next = false;
+                        continue;
+                    }
+                    if s == "-cp" {
+                        skip_next = true;
+                        continue;
+                    }
+                    if s.contains("${classpath}") {
+                        continue;
+                    }
+                    cmd.arg(replace_vars(s, &vars));
+                }
+            }
+        }
+    }
+
+    cmd.arg(format!(
+        "-Djava.library.path={}",
+        natives_dir.to_string_lossy()
+    ));
+    cmd.arg("-Dminecraft.launcher.brand=CubeX");
+    cmd.arg("-Dminecraft.launcher.version=0.1.0");
+    cmd.arg("-cp");
+    cmd.arg(&classpath);
+    cmd.arg(&main_class);
+
+    let mut game_args = collect_game_args(&vanilla, extra.as_ref(), &vars);
+    game_args.push("--width".to_string());
+    game_args.push(win_w.to_string());
+    game_args.push("--height".to_string());
+    game_args.push(win_h.to_string());
+
+    cmd.args(game_args);
+    let mut child = cmd.spawn()?;
+
+    {
+        let running = app.state::<RunningState>();
+        running.0.lock().unwrap().insert(instance_id.to_string());
+    }
+    let _ = app.emit(
+        "instance-started",
+        InstanceStartedEvent {
+            instance_id: instance_id.to_string(),
+        },
+    );
+
+    instance.last_played = Some(Utc::now());
+    instance.ready = true;
+    let _ = save_instance(&instance);
+
+    let log_file = Arc::new(Mutex::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)?,
+    ));
+
+    if let Some(stdout) = child.stdout.take() {
+        let lf = Arc::clone(&log_file);
+        let ah = app.clone();
+        let iid = instance_id.to_string();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stdout);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut f) = lf.lock() {
+                    let _ = writeln!(f, "{line}");
+                }
+                let _ = ah.emit(
+                    "instance-log",
+                    InstanceLogEvent {
+                        instance_id: iid.clone(),
+                        line,
+                    },
+                );
+            }
+        });
+    }
+
+    if let Some(stderr) = child.stderr.take() {
+        let lf = Arc::clone(&log_file);
+        let ah = app.clone();
+        let iid = instance_id.to_string();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                let formatted = format!("[STDERR] {line}");
+                if let Ok(mut f) = lf.lock() {
+                    let _ = writeln!(f, "{formatted}");
+                }
+                let _ = ah.emit(
+                    "instance-log",
+                    InstanceLogEvent {
+                        instance_id: iid.clone(),
+                        line: formatted,
+                    },
+                );
+            }
+        });
+    }
+
+    let app_handle = app.clone();
+    let inst_id = instance_id.to_string();
+    std::thread::spawn(move || {
+        let exit_code = child
+            .wait()
+            .ok()
+            .and_then(|s| s.code())
+            .unwrap_or(-1);
+
+        if let Ok(mut f) = log_file.lock() {
+            let _ = writeln!(f, "[CubeX] Процесс завершился с кодом {exit_code}");
+        }
+
+        let running = app_handle.state::<RunningState>();
+        running.0.lock().unwrap().remove(&inst_id);
+
+        let _ = app_handle.emit(
+            "instance-exited",
+            InstanceExitEvent {
+                instance_id: inst_id,
+                exit_code,
+            },
+        );
+    });
+
+    Ok(())
+}

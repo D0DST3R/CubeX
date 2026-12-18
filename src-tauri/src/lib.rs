@@ -1,0 +1,943 @@
+mod auth;
+mod config;
+mod error;
+mod instances;
+mod java;
+mod launch;
+mod modrinth;
+mod mojang;
+mod network;
+mod options_txt;
+mod server_files;
+mod server_props;
+mod servers;
+mod updater;
+
+use auth::{
+    add_offline_account, complete_microsoft_live_auth, get_active_account, get_minecraft_capes,
+    load_accounts, microsoft_live_auth_url, poll_microsoft_device_auth, remove_account,
+    set_active_account, set_minecraft_cape, start_microsoft_device_auth, upload_minecraft_skin,
+    DeviceCodeInfo, MinecraftCape, PublicAccountStore, LIVE_REDIRECT_URI,
+};
+use config::{
+    get_system_memory_mb, list_custom_covers, load_config, save_config, save_custom_cover,
+    CustomCover, LauncherConfig,
+};
+use error::AppResult;
+use instances::{
+    clone_instance, create_instance, create_instance_world_backup, delete_instance,
+    delete_instance_backup, export_instance_mrpack, get_instance, import_instance_mrpack,
+    list_instance_backups, list_instance_worlds, list_instances, read_instance_log,
+    restore_instance_backup, save_instance, update_instance, CreateInstanceRequest, Instance,
+    InstanceBackupEntry, ModLoader, UpdateInstanceRequest,
+};
+use java::{detect_java_installations, JavaInstallation};
+use launch::RunningState;
+use modrinth::{
+    copy_local_file_to_instance, install_curseforge_project, install_modrinth_modpack,
+    install_modrinth_project, list_installed_content, remove_installed_content,
+    search_curseforge, search_modrinth, update_instance_mods, InstalledFile, ModrinthSearchResult,
+};
+use mojang::{
+    download_version_resources, emit_log, ensure_loader_meta, ensure_vanilla_meta,
+    fetch_loader_versions, fetch_mc_versions, preload_all_caches, LoaderVersionEntry,
+    McVersionEntry,
+};
+use network::{
+    add_firewall_ip_rule, add_firewall_port_rule, get_network_info, sync_server_firewall,
+    update_firewall_config, FirewallConfig, FirewallManagerState, NetworkInfo,
+};
+use server_files::{
+    copy_into_server, create_folder, delete_entry, list_dir_entries, read_text_file,
+    write_text_file, ServerFileEntry,
+};
+use server_props::ServerProperties;
+use servers::{
+    change_server_core, copy_local_file_to_server_content, create_server, create_server_backup,
+    delete_server, delete_server_backup, fetch_server_core_versions, get_free_disk_gb_for_path,
+    get_server, get_server_logs, get_server_metrics, get_server_properties, get_system_specs,
+    install_server_content, list_server_backups, list_server_content, list_servers,
+    prepare_server_core, remove_server_content, restore_server_backup, save_server_properties,
+    search_server_content, send_server_command, sign_server_eula, start_server, stop_server,
+    update_server_automation, update_server_content, update_server_cover, CreateServerRequest,
+    ServerBackupEntry, ServerConfig, ServerContentFile, ServerCore, ServerManagerState,
+    ServerMetrics, SystemSpecs,
+};
+use updater::{check_github_update, download_and_run_update, UpdateCheckResult};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+#[derive(Default)]
+struct DownloadCancelState(Mutex<HashMap<String, Arc<AtomicBool>>>);
+
+#[tauri::command]
+fn get_system_memory() -> u32 {
+    get_system_memory_mb()
+}
+
+#[tauri::command]
+fn get_config() -> AppResult<LauncherConfig> {
+    load_config()
+}
+
+#[tauri::command]
+fn update_config(cfg: LauncherConfig) -> AppResult<LauncherConfig> {
+    save_config(&cfg)?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+fn get_instances() -> AppResult<Vec<Instance>> {
+    list_instances()
+}
+
+#[tauri::command]
+fn create_new_instance(req: CreateInstanceRequest) -> AppResult<Instance> {
+    create_instance(req)
+}
+
+#[tauri::command]
+fn save_instance_changes(req: UpdateInstanceRequest) -> AppResult<Instance> {
+    update_instance(req)
+}
+
+#[tauri::command]
+fn remove_instance(app: AppHandle, id: String) -> AppResult<()> {
+    {
+        let running = app.state::<RunningState>();
+        if running.0.lock().unwrap().contains(&id) {
+            return Err(error::LauncherError::Message(
+                "Нельзя удалить запущенную сборку".to_string(),
+            ));
+        }
+    }
+    {
+        let downloading = app.state::<DownloadCancelState>();
+        if downloading.0.lock().unwrap().contains_key(&id) {
+            return Err(error::LauncherError::Message(
+                "Нельзя удалить сборку во время загрузки".to_string(),
+            ));
+        }
+    }
+    delete_instance(&id)
+}
+
+#[tauri::command]
+fn clone_existing_instance(id: String) -> AppResult<Instance> {
+    clone_instance(&id)
+}
+
+#[tauri::command]
+fn get_instance_log(id: String) -> AppResult<String> {
+    read_instance_log(&id)
+}
+
+#[tauri::command]
+fn get_running_instances(app: AppHandle) -> Vec<String> {
+    let running = app.state::<RunningState>();
+    let guard = running.0.lock().unwrap();
+    guard.iter().cloned().collect()
+}
+
+#[tauri::command]
+fn open_instance_folder(id: String) -> AppResult<()> {
+    let inst = get_instance(&id)?;
+    tauri_plugin_opener::open_path(inst.path, None::<&str>)
+        .map_err(|e| error::LauncherError::Message(e.to_string()))
+}
+
+#[tauri::command]
+fn detect_java() -> Vec<JavaInstallation> {
+    detect_java_installations()
+}
+
+#[tauri::command]
+async fn list_mc_versions() -> AppResult<Vec<McVersionEntry>> {
+    fetch_mc_versions().await
+}
+
+#[tauri::command]
+async fn list_loader_versions(
+    loader: ModLoader,
+    mc_version: String,
+) -> AppResult<Vec<LoaderVersionEntry>> {
+    fetch_loader_versions(&loader, &mc_version).await
+}
+
+#[tauri::command]
+fn get_accounts() -> AppResult<PublicAccountStore> {
+    Ok(load_accounts()?.into())
+}
+
+#[tauri::command]
+fn create_offline_account(username: String) -> AppResult<PublicAccountStore> {
+    Ok(add_offline_account(&username)?.into())
+}
+
+#[tauri::command]
+fn select_account(id: String) -> AppResult<PublicAccountStore> {
+    Ok(set_active_account(&id)?.into())
+}
+
+#[tauri::command]
+fn delete_account(id: String) -> AppResult<PublicAccountStore> {
+    Ok(remove_account(&id)?.into())
+}
+
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MsAuthFinishedEvent {
+    ok: bool,
+    store: Option<PublicAccountStore>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn ms_live_login(app: AppHandle) -> AppResult<()> {
+    if let Some(existing) = app.get_webview_window("ms-login") {
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let url: tauri::Url = microsoft_live_auth_url()
+        .parse()
+        .map_err(|e| error::LauncherError::Message(format!("{e}")))?;
+
+    let app_for_main = app.clone();
+    app.run_on_main_thread(move || {
+        let completed = Arc::new(AtomicBool::new(false));
+        let completed_nav = Arc::clone(&completed);
+        let completed_evt = Arc::clone(&completed);
+
+        let app_nav = app_for_main.clone();
+        let app_evt = app_for_main.clone();
+        let app_load = app_for_main.clone();
+
+        let webview_dir = config::default_data_dir().join("ms_webview");
+        let built = WebviewWindowBuilder::new(&app_for_main, "ms-login", WebviewUrl::External(url))
+            .title("Вход в Microsoft - CubeX")
+            .inner_size(480.0, 680.0)
+            .center()
+            .data_directory(webview_dir)
+            .additional_browser_args("--disable-features=msSmartScreenProtection --disable-background-networking")
+            .on_page_load(move |_, payload| {
+                match payload.event() {
+                    tauri::webview::PageLoadEvent::Started => {
+                        let _ = app_load.emit("ms-auth-stage", "Загрузка страницы входа Microsoft...");
+                    }
+                    tauri::webview::PageLoadEvent::Finished => {
+                        let _ = app_load.emit("ms-auth-stage", "Страница загружена. Войдите в аккаунт Microsoft.");
+                    }
+                }
+            })
+            .on_navigation(move |nav_url| {
+                let s = nav_url.as_str();
+                if s.starts_with(LIVE_REDIRECT_URI) {
+                    if completed_nav.swap(true, Ordering::SeqCst) {
+                        return false;
+                    }
+
+                    let code = nav_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "code")
+                        .map(|(_, v)| v.to_string());
+                    let err_desc = nav_url
+                        .query_pairs()
+                        .find(|(k, _)| k == "error_description" || k == "error")
+                        .map(|(_, v)| v.to_string());
+
+                    let ah_close = app_nav.clone();
+                    let _ = app_nav.run_on_main_thread(move || {
+                        if let Some(w) = ah_close.get_webview_window("ms-login") {
+                            let _ = w.close();
+                        }
+                        if let Some(main_w) = ah_close.get_webview_window("main") {
+                            let _ = main_w.set_focus();
+                        }
+                    });
+
+                    let ah = app_nav.clone();
+                    if let Some(auth_code) = code {
+                        let _ = ah.emit("ms-auth-stage", "Получаем профиль Minecraft...");
+                        tauri::async_runtime::spawn(async move {
+                            match complete_microsoft_live_auth(&auth_code).await {
+                                Ok(store) => {
+                                    let _ = ah.emit(
+                                        "ms-auth-finished",
+                                        MsAuthFinishedEvent {
+                                            ok: true,
+                                            store: Some(store.into()),
+                                            error: None,
+                                        },
+                                    );
+                                }
+                                Err(e) => {
+                                    let _ = ah.emit(
+                                        "ms-auth-finished",
+                                        MsAuthFinishedEvent {
+                                            ok: false,
+                                            store: None,
+                                            error: Some(e.to_string()),
+                                        },
+                                    );
+                                }
+                            }
+                        });
+                    } else {
+                        let _ = ah.emit(
+                            "ms-auth-finished",
+                            MsAuthFinishedEvent {
+                                ok: false,
+                                store: None,
+                                error: Some(err_desc.unwrap_or_else(|| "Вход отменён".to_string())),
+                            },
+                        );
+                    }
+                    return false;
+                }
+                true
+            })
+            .build();
+
+        match built {
+            Ok(win) => {
+                win.on_window_event(move |event| {
+                    if matches!(event, tauri::WindowEvent::Destroyed) {
+                        if let Some(main_win) = app_evt.get_webview_window("main") {
+                            let _ = main_win.set_focus();
+                        }
+                        if !completed_evt.swap(true, Ordering::SeqCst) {
+                            let _ = app_evt.emit(
+                                "ms-auth-finished",
+                                MsAuthFinishedEvent {
+                                    ok: false,
+                                    store: None,
+                                    error: Some("Вход отменён".to_string()),
+                                },
+                            );
+                        }
+                    }
+                });
+            }
+            Err(e) => {
+                let _ = app_for_main.emit(
+                    "ms-auth-finished",
+                    MsAuthFinishedEvent {
+                        ok: false,
+                        store: None,
+                        error: Some(e.to_string()),
+                    },
+                );
+            }
+        }
+    })
+    .map_err(|e| error::LauncherError::Message(e.to_string()))?;
+
+    Ok(())
+}
+
+#[tauri::command]
+async fn ms_live_cancel(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("ms-login") {
+        let _ = w.close();
+    }
+}
+
+#[tauri::command]
+async fn ms_auth_start() -> AppResult<DeviceCodeInfo> {
+    start_microsoft_device_auth().await
+}
+
+#[tauri::command]
+async fn ms_auth_poll(device_code: String) -> AppResult<Option<PublicAccountStore>> {
+    Ok(poll_microsoft_device_auth(&device_code).await?.map(Into::into))
+}
+
+#[tauri::command]
+async fn get_capes(account_id: String) -> AppResult<Vec<MinecraftCape>> {
+    get_minecraft_capes(&account_id).await
+}
+
+#[tauri::command]
+async fn equip_cape(account_id: String, cape_id: Option<String>) -> AppResult<Vec<MinecraftCape>> {
+    set_minecraft_cape(&account_id, cape_id.as_deref()).await
+}
+
+#[tauri::command]
+fn import_local_instance_file(
+    instance_id: String,
+    project_type: String,
+    src_path: String,
+) -> AppResult<String> {
+    copy_local_file_to_instance(&instance_id, &project_type, &src_path)
+}
+
+#[tauri::command]
+fn import_local_server_content(
+    id: String,
+    content_kind: Option<String>,
+    src_path: String,
+) -> AppResult<String> {
+    copy_local_file_to_server_content(&id, content_kind, &src_path)
+}
+
+#[tauri::command]
+async fn update_inst_mods(instance_id: String) -> AppResult<u32> {
+    update_instance_mods(&instance_id).await
+}
+
+#[tauri::command]
+async fn update_srv_content(id: String) -> AppResult<u32> {
+    update_server_content(&id).await
+}
+
+#[tauri::command]
+async fn change_skin(
+    account_id: String,
+    file_path: String,
+    variant: String,
+) -> AppResult<PublicAccountStore> {
+    Ok(upload_minecraft_skin(&account_id, &file_path, &variant).await?.into())
+}
+
+#[tauri::command]
+fn cancel_download(app: AppHandle, instance_id: String) {
+    let state = app.state::<DownloadCancelState>();
+    let guard = state.0.lock().unwrap();
+    if let Some(flag) = guard.get(&instance_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+}
+
+#[tauri::command]
+async fn download_instance(app: AppHandle, instance_id: String) -> AppResult<Instance> {
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<DownloadCancelState>();
+        state
+            .0
+            .lock()
+            .unwrap()
+            .insert(instance_id.clone(), Arc::clone(&cancel_flag));
+    }
+
+    let result = async {
+        let mut inst = get_instance(&instance_id)?;
+        emit_log(
+            &app,
+            &format!(
+                "Подготовка сборки «{}» (Minecraft {})...",
+                inst.name, inst.mc_version
+            ),
+        );
+        let vanilla = ensure_vanilla_meta(&inst.mc_version).await?;
+        let extra = ensure_loader_meta(
+            Some(&app),
+            &inst.mc_version,
+            &inst.loader,
+            inst.loader_version.as_deref(),
+        )
+        .await?;
+        download_version_resources(&app, &vanilla, extra.as_ref(), Some(cancel_flag.clone()))
+            .await?;
+        inst.ready = true;
+        save_instance(&inst)?;
+        emit_log(&app, "Все файлы загружены. Сборка готова к запуску.");
+        Ok(inst)
+    }
+    .await;
+
+    {
+        let state = app.state::<DownloadCancelState>();
+        state.0.lock().unwrap().remove(&instance_id);
+    }
+
+    result
+}
+
+#[tauri::command]
+async fn play_instance(app: AppHandle, instance_id: String) -> AppResult<()> {
+    let account = get_active_account()?;
+    launch::launch_instance(&app, &instance_id, &account).await
+}
+
+#[tauri::command]
+async fn modrinth_search(
+    query: String,
+    project_type: String,
+    mc_version: String,
+    loader: ModLoader,
+    offset: u32,
+) -> AppResult<ModrinthSearchResult> {
+    search_modrinth(&query, &project_type, &mc_version, &loader, offset).await
+}
+
+#[tauri::command]
+async fn modrinth_install(
+    instance_id: String,
+    project_id: String,
+    project_type: String,
+) -> AppResult<String> {
+    install_modrinth_project(&instance_id, &project_id, &project_type).await
+}
+
+#[tauri::command]
+async fn modrinth_install_modpack(app: AppHandle, project_id: String) -> AppResult<Instance> {
+    install_modrinth_modpack(Some(&app), &project_id).await
+}
+
+#[tauri::command]
+async fn curseforge_search(
+    query: String,
+    project_type: String,
+    offset: u32,
+) -> AppResult<ModrinthSearchResult> {
+    search_curseforge(&query, &project_type, offset).await
+}
+
+#[tauri::command]
+async fn curseforge_install(
+    instance_id: String,
+    project_id: String,
+    project_type: String,
+) -> AppResult<String> {
+    install_curseforge_project(&instance_id, &project_id, &project_type).await
+}
+
+#[tauri::command]
+fn list_inst_worlds(id: String) -> AppResult<Vec<String>> {
+    list_instance_worlds(&id)
+}
+
+#[tauri::command]
+fn create_inst_backup(id: String, world_name: String) -> AppResult<InstanceBackupEntry> {
+    create_instance_world_backup(&id, &world_name)
+}
+
+#[tauri::command]
+fn list_inst_backups(id: String) -> AppResult<Vec<InstanceBackupEntry>> {
+    list_instance_backups(&id)
+}
+
+#[tauri::command]
+fn restore_inst_backup(id: String, filename: String) -> AppResult<()> {
+    restore_instance_backup(&id, &filename)
+}
+
+#[tauri::command]
+fn delete_inst_backup(id: String, filename: String) -> AppResult<()> {
+    delete_instance_backup(&id, &filename)
+}
+
+#[tauri::command]
+fn list_instance_content(
+    instance_id: String,
+    project_type: String,
+) -> AppResult<Vec<InstalledFile>> {
+    list_installed_content(&instance_id, &project_type)
+}
+
+#[tauri::command]
+fn delete_instance_content(
+    instance_id: String,
+    project_type: String,
+    filename: String,
+) -> AppResult<()> {
+    remove_installed_content(&instance_id, &project_type, &filename)
+}
+
+#[tauri::command]
+async fn check_app_update() -> AppResult<UpdateCheckResult> {
+    check_github_update().await
+}
+
+#[tauri::command]
+async fn install_app_update(download_url: String, asset_name: String) -> AppResult<()> {
+    download_and_run_update(&download_url, &asset_name).await
+}
+
+#[tauri::command]
+fn get_custom_covers() -> AppResult<Vec<CustomCover>> {
+    list_custom_covers()
+}
+
+#[tauri::command]
+fn upload_custom_cover(data_url: String) -> AppResult<CustomCover> {
+    save_custom_cover(&data_url)
+}
+
+#[tauri::command]
+fn set_server_cover(id: String, cover: Option<String>) -> AppResult<ServerConfig> {
+    update_server_cover(&id, cover)
+}
+
+#[tauri::command]
+fn get_pc_specs() -> SystemSpecs {
+    get_system_specs()
+}
+
+#[tauri::command]
+fn get_disk_free_gb(path: Option<String>) -> u32 {
+    let p = path.filter(|s| !s.trim().is_empty()).map(std::path::PathBuf::from);
+    get_free_disk_gb_for_path(p.as_deref())
+}
+
+#[tauri::command]
+async fn list_server_core_versions(
+    core: ServerCore,
+    mc_version: String,
+) -> AppResult<Vec<LoaderVersionEntry>> {
+    fetch_server_core_versions(&core, &mc_version).await
+}
+
+#[tauri::command]
+fn get_servers() -> AppResult<Vec<ServerConfig>> {
+    list_servers()
+}
+
+#[tauri::command]
+fn create_new_server(req: CreateServerRequest) -> AppResult<ServerConfig> {
+    create_server(req)
+}
+
+#[tauri::command]
+async fn setup_server_core(app: AppHandle, server_id: String) -> AppResult<ServerConfig> {
+    prepare_server_core(&app, &server_id).await
+}
+
+#[tauri::command]
+async fn switch_server_core(
+    app: AppHandle,
+    server_id: String,
+    core: ServerCore,
+    mc_version: String,
+    core_version: Option<String>,
+) -> AppResult<ServerConfig> {
+    change_server_core(&app, &server_id, core, mc_version, core_version).await
+}
+
+#[tauri::command]
+fn remove_server(app: AppHandle, id: String) -> AppResult<()> {
+    delete_server(&app, &id)
+}
+
+#[tauri::command]
+fn accept_server_eula(id: String) -> AppResult<ServerConfig> {
+    sign_server_eula(&id)
+}
+
+#[tauri::command]
+fn open_server_folder(id: String) -> AppResult<()> {
+    let srv = get_server(&id)?;
+    tauri_plugin_opener::open_path(srv.path, None::<&str>)
+        .map_err(|e| error::LauncherError::Message(e.to_string()))
+}
+
+#[tauri::command]
+async fn run_server(app: AppHandle, id: String) -> AppResult<()> {
+    start_server(&app, &id).await
+}
+
+#[tauri::command]
+fn halt_server(app: AppHandle, id: String, force: bool) -> AppResult<()> {
+    stop_server(&app, &id, force)
+}
+
+#[tauri::command]
+fn server_console_cmd(app: AppHandle, id: String, command: String) -> AppResult<()> {
+    send_server_command(&app, &id, &command)
+}
+
+#[tauri::command]
+fn fetch_server_logs(app: AppHandle, id: String) -> AppResult<Vec<String>> {
+    get_server_logs(&app, &id)
+}
+
+#[tauri::command]
+fn fetch_server_metrics(app: AppHandle, id: String) -> AppResult<ServerMetrics> {
+    get_server_metrics(&app, &id)
+}
+
+#[tauri::command]
+fn read_server_props(id: String) -> AppResult<ServerProperties> {
+    get_server_properties(&id)
+}
+
+#[tauri::command]
+fn write_server_props(id: String, props: ServerProperties) -> AppResult<ServerConfig> {
+    save_server_properties(&id, props)
+}
+
+#[tauri::command]
+fn server_list_files(id: String, rel_path: String) -> AppResult<Vec<ServerFileEntry>> {
+    let srv = get_server(&id)?;
+    list_dir_entries(&srv.path, &rel_path)
+}
+
+#[tauri::command]
+fn server_read_file(id: String, rel_path: String) -> AppResult<String> {
+    let srv = get_server(&id)?;
+    read_text_file(&srv.path, &rel_path)
+}
+
+#[tauri::command]
+fn server_write_file(id: String, rel_path: String, content: String) -> AppResult<()> {
+    let srv = get_server(&id)?;
+    write_text_file(&srv.path, &rel_path, &content)
+}
+
+#[tauri::command]
+fn server_create_folder(id: String, rel_path: String) -> AppResult<()> {
+    let srv = get_server(&id)?;
+    create_folder(&srv.path, &rel_path)
+}
+
+#[tauri::command]
+fn server_delete_file(id: String, rel_path: String) -> AppResult<()> {
+    let srv = get_server(&id)?;
+    delete_entry(&srv.path, &rel_path)
+}
+
+#[tauri::command]
+fn server_upload_file(id: String, rel_dir: String, src_path: String) -> AppResult<()> {
+    let srv = get_server(&id)?;
+    copy_into_server(&srv.path, &rel_dir, &src_path)
+}
+
+#[tauri::command]
+fn export_mrpack(id: String, dest_path: String) -> AppResult<()> {
+    export_instance_mrpack(&id, std::path::Path::new(&dest_path))
+}
+
+#[tauri::command]
+async fn import_mrpack(
+    app: AppHandle,
+    src_path: String,
+    custom_name: Option<String>,
+) -> AppResult<Instance> {
+    import_instance_mrpack(Some(&app), std::path::Path::new(&src_path), custom_name).await
+}
+
+#[tauri::command]
+fn server_update_automation(
+    id: String,
+    auto_restart_on_crash: bool,
+    scheduled_restart_minutes: u32,
+) -> AppResult<ServerConfig> {
+    update_server_automation(&id, auto_restart_on_crash, scheduled_restart_minutes)
+}
+
+#[tauri::command]
+fn server_create_backup(id: String, label: Option<String>) -> AppResult<ServerBackupEntry> {
+    create_server_backup(&id, label.as_deref())
+}
+
+#[tauri::command]
+fn server_list_backups(id: String) -> AppResult<Vec<ServerBackupEntry>> {
+    list_server_backups(&id)
+}
+
+#[tauri::command]
+fn server_restore_backup(app: AppHandle, id: String, filename: String) -> AppResult<()> {
+    restore_server_backup(&app, &id, &filename)
+}
+
+#[tauri::command]
+fn server_delete_backup(id: String, filename: String) -> AppResult<()> {
+    delete_server_backup(&id, &filename)
+}
+
+#[tauri::command]
+async fn server_search_content(
+    id: String,
+    query: String,
+    offset: u32,
+    content_kind: Option<String>,
+) -> AppResult<ModrinthSearchResult> {
+    search_server_content(&id, &query, offset, content_kind).await
+}
+
+#[tauri::command]
+async fn server_install_content(
+    id: String,
+    project_id: String,
+    content_kind: Option<String>,
+) -> AppResult<String> {
+    install_server_content(&id, &project_id, content_kind).await
+}
+
+#[tauri::command]
+fn server_list_content(
+    id: String,
+    content_kind: Option<String>,
+) -> AppResult<Vec<ServerContentFile>> {
+    list_server_content(&id, content_kind)
+}
+
+#[tauri::command]
+fn server_delete_content(
+    id: String,
+    filename: String,
+    content_kind: Option<String>,
+) -> AppResult<()> {
+    remove_server_content(&id, &filename, content_kind)
+}
+
+#[tauri::command]
+async fn server_network_info(app: AppHandle, id: String) -> AppResult<NetworkInfo> {
+    let info = get_network_info(&app, &id)?;
+    if info.active_forwards.is_empty() && info.config.ports.iter().any(|p| p.open && p.listen_port != p.target_port) {
+        return sync_server_firewall(&app, &id).await;
+    }
+    Ok(info)
+}
+
+#[tauri::command]
+async fn server_update_firewall(
+    app: AppHandle,
+    id: String,
+    config: FirewallConfig,
+) -> AppResult<NetworkInfo> {
+    update_firewall_config(&app, &id, config).await
+}
+
+#[tauri::command]
+async fn server_add_fw_port(
+    app: AppHandle,
+    id: String,
+    listen_port: u16,
+    target_port: u16,
+    protocol: String,
+    note: String,
+) -> AppResult<NetworkInfo> {
+    add_firewall_port_rule(&app, &id, listen_port, target_port, protocol, note).await
+}
+
+#[tauri::command]
+async fn server_add_fw_ip(
+    app: AppHandle,
+    id: String,
+    ip: String,
+    action: String,
+    note: String,
+) -> AppResult<NetworkInfo> {
+    add_firewall_ip_rule(&app, &id, ip, action, note).await
+}
+
+#[tauri::command]
+fn get_running_servers(app: AppHandle) -> Vec<String> {
+    let mgr = app.state::<ServerManagerState>();
+    let guard = mgr.0.lock().unwrap();
+    guard.keys().cloned().collect()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .manage(RunningState::default())
+        .manage(DownloadCancelState::default())
+        .manage(ServerManagerState::default())
+        .manage(FirewallManagerState::default())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|_| {
+            tauri::async_runtime::spawn(async {
+                preload_all_caches().await;
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_system_memory,
+            get_config,
+            update_config,
+            get_instances,
+            create_new_instance,
+            save_instance_changes,
+            remove_instance,
+            clone_existing_instance,
+            export_mrpack,
+            import_mrpack,
+            get_instance_log,
+            get_running_instances,
+            open_instance_folder,
+            detect_java,
+            list_mc_versions,
+            list_loader_versions,
+            get_accounts,
+            create_offline_account,
+            select_account,
+            delete_account,
+            ms_live_login,
+            ms_live_cancel,
+            ms_auth_start,
+            ms_auth_poll,
+            change_skin,
+            get_capes,
+            equip_cape,
+            update_inst_mods,
+            update_srv_content,
+            import_local_instance_file,
+            import_local_server_content,
+            cancel_download,
+            download_instance,
+            play_instance,
+            modrinth_search,
+            modrinth_install,
+            modrinth_install_modpack,
+            curseforge_search,
+            curseforge_install,
+            list_inst_worlds,
+            create_inst_backup,
+            list_inst_backups,
+            restore_inst_backup,
+            delete_inst_backup,
+            list_instance_content,
+            delete_instance_content,
+            get_custom_covers,
+            check_app_update,
+            install_app_update,
+            upload_custom_cover,
+            set_server_cover,
+            get_pc_specs,
+            get_disk_free_gb,
+            list_server_core_versions,
+            get_servers,
+            create_new_server,
+            setup_server_core,
+            switch_server_core,
+            remove_server,
+            accept_server_eula,
+            open_server_folder,
+            run_server,
+            halt_server,
+            server_console_cmd,
+            fetch_server_logs,
+            fetch_server_metrics,
+            read_server_props,
+            write_server_props,
+            server_list_files,
+            server_read_file,
+            server_write_file,
+            server_create_folder,
+            server_delete_file,
+            server_upload_file,
+            server_search_content,
+            server_install_content,
+            server_list_content,
+            server_delete_content,
+            server_update_automation,
+            server_create_backup,
+            server_list_backups,
+            server_restore_backup,
+            server_delete_backup,
+            server_network_info,
+            server_update_firewall,
+            server_add_fw_port,
+            server_add_fw_ip,
+            get_running_servers,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running cubex");
+}

@@ -1,0 +1,1658 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use sysinfo::{Disks, Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use tauri::{AppHandle, Emitter, Manager};
+use uuid::Uuid;
+
+use crate::config::{default_data_dir, get_system_memory_mb, random_preset_cover};
+use crate::error::{AppResult, LauncherError};
+use crate::instances::ModLoader;
+use crate::launch::pick_or_install_java;
+use crate::mojang::{
+    download_file, ensure_vanilla_meta, fetch_loader_versions, http_client, is_safe_segment,
+    LoaderVersionEntry,
+};
+use crate::modrinth::{search_modrinth, ModrinthSearchResult};
+use crate::server_props::ServerProperties;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ServerCore {
+    Vanilla,
+    Paper,
+    Purpur,
+    Fabric,
+    Forge,
+    NeoForge,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerConfig {
+    pub id: String,
+    pub name: String,
+    pub path: PathBuf,
+    pub mc_version: String,
+    pub core: ServerCore,
+    pub core_version: Option<String>,
+    pub memory_mb: u32,
+    pub cpu_threads: u32,
+    pub gpu_mode: String,
+    pub disk_limit_gb: u32,
+    pub eula_accepted: bool,
+    pub port: u16,
+    pub created_at: DateTime<Utc>,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub auto_restart_on_crash: bool,
+    #[serde(default)]
+    pub scheduled_restart_minutes: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateServerRequest {
+    pub name: String,
+    pub mc_version: String,
+    pub core: ServerCore,
+    pub core_version: Option<String>,
+    pub memory_mb: u32,
+    pub cpu_threads: u32,
+    pub gpu_mode: String,
+    pub disk_limit_gb: u32,
+    pub eula_accepted: bool,
+    pub port: u16,
+    pub custom_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub cover: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemSpecs {
+    pub total_ram_mb: u32,
+    pub cpu_threads: u32,
+    pub gpu_name: String,
+    pub free_disk_gb: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerMetrics {
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub cpu_percent: f32,
+    pub ram_used_mb: u64,
+    pub disk_used_mb: u64,
+    pub uptime_sec: u64,
+    pub online_players: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerLogEvent {
+    pub server_id: String,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStatusEvent {
+    pub server_id: String,
+    pub running: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerContentFile {
+    pub filename: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerBackupEntry {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+}
+
+pub struct RunningServerHandle {
+    pub pid: u32,
+    pub stdin: Option<ChildStdin>,
+    pub child: Arc<Mutex<Option<Child>>>,
+    pub started_at: i64,
+    pub logs: Vec<String>,
+    pub manual_stop: bool,
+    pub online_players: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct ServerManagerState(pub Mutex<HashMap<String, RunningServerHandle>>);
+
+#[derive(Debug, Deserialize)]
+struct PaperFillBuild {
+    id: u64,
+    channel: Option<String>,
+    downloads: Option<HashMap<String, PaperFillDownload>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PaperFillDownload {
+    url: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PurpurBuildsResp {
+    builds: Option<PurpurBuildsList>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PurpurBuildsList {
+    latest: Option<String>,
+    #[serde(default)]
+    all: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FabricInstallerEntry {
+    version: String,
+    stable: bool,
+}
+
+pub fn servers_root_dir() -> PathBuf {
+    default_data_dir().join("servers")
+}
+
+fn servers_index_path() -> PathBuf {
+    default_data_dir().join("servers_index.json")
+}
+
+fn load_extra_server_paths() -> Vec<PathBuf> {
+    let path = servers_index_path();
+    if !path.exists() {
+        return Vec::new();
+    }
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Vec<PathBuf>>(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_extra_server_paths(paths: &[PathBuf]) -> AppResult<()> {
+    let path = servers_index_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, serde_json::to_string_pretty(paths)?)?;
+    Ok(())
+}
+
+pub fn get_free_disk_gb_for_path(target: Option<&Path>) -> u32 {
+    let default_root = servers_root_dir();
+    let raw_target = target.filter(|p| !p.as_os_str().is_empty()).unwrap_or(&default_root);
+    let normalized = raw_target
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+
+    let disks = Disks::new_with_refreshed_list();
+    let mut best_len = 0usize;
+    let mut best_gb: Option<u32> = None;
+
+    for d in disks.iter() {
+        let mp = d
+            .mount_point()
+            .to_string_lossy()
+            .replace('/', "\\")
+            .to_ascii_lowercase();
+        if normalized.starts_with(&mp) && mp.len() >= best_len {
+            best_len = mp.len();
+            best_gb = Some((d.available_space() / (1024 * 1024 * 1024)) as u32);
+        }
+    }
+
+    best_gb.unwrap_or_else(|| {
+        disks
+            .iter()
+            .map(|d| (d.available_space() / (1024 * 1024 * 1024)) as u32)
+            .max()
+            .unwrap_or(100)
+    })
+}
+
+pub fn get_system_specs() -> SystemSpecs {
+    let total_ram_mb = get_system_memory_mb();
+    let cpu_threads = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4);
+
+    let mut gpu_name = "Встроенная графика".to_string();
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-Command",
+            "(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name)",
+        ]);
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+        if let Ok(out) = cmd.output() {
+            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !txt.is_empty() {
+                gpu_name = txt;
+            }
+        }
+    }
+
+    let free_disk_gb = get_free_disk_gb_for_path(None);
+
+    SystemSpecs {
+        total_ram_mb,
+        cpu_threads,
+        gpu_name,
+        free_disk_gb,
+    }
+}
+
+fn sanitize_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| match c {
+            '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "server".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn unique_server_dir(base: &Path, name: &str) -> PathBuf {
+    let folder = sanitize_name(name);
+    let candidate = base.join(&folder);
+    if !candidate.exists() {
+        return candidate;
+    }
+    for i in 2..1000 {
+        let next = base.join(format!("{folder}_{i}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    base.join(format!("{folder}_{}", Uuid::new_v4()))
+}
+
+fn read_server_file(dir: &Path) -> Option<ServerConfig> {
+    let raw = fs::read_to_string(dir.join("server_config.json")).ok()?;
+    let mut cfg: ServerConfig = serde_json::from_str(&raw).ok()?;
+    cfg.path = dir.to_path_buf();
+    let eula_path = dir.join("eula.txt");
+    if let Ok(eula_raw) = fs::read_to_string(eula_path) {
+        cfg.eula_accepted = eula_raw.lines().any(|l| l.trim().eq_ignore_ascii_case("eula=true"));
+    }
+    Some(cfg)
+}
+
+pub fn save_server_config(cfg: &ServerConfig) -> AppResult<()> {
+    fs::create_dir_all(&cfg.path)?;
+    fs::write(
+        cfg.path.join("server_config.json"),
+        serde_json::to_string_pretty(cfg)?,
+    )?;
+    Ok(())
+}
+
+pub fn list_servers() -> AppResult<Vec<ServerConfig>> {
+    let root = servers_root_dir();
+    fs::create_dir_all(&root)?;
+    let mut dirs = Vec::new();
+
+    for entry in fs::read_dir(&root)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() && path.join("server_config.json").exists() {
+            dirs.push(path);
+        }
+    }
+
+    for extra in load_extra_server_paths() {
+        if extra.is_dir()
+            && extra.join("server_config.json").exists()
+            && !dirs.iter().any(|p| p == &extra)
+        {
+            dirs.push(extra);
+        }
+    }
+
+    let mut list: Vec<ServerConfig> = dirs.iter().filter_map(|p| read_server_file(p)).collect();
+    list.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(list)
+}
+
+pub fn get_server(id: &str) -> AppResult<ServerConfig> {
+    list_servers()?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| LauncherError::Message("Сервер не найден".to_string()))
+}
+
+pub fn create_server(req: CreateServerRequest) -> AppResult<ServerConfig> {
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(LauncherError::Message("Укажите название сервера".to_string()));
+    }
+    if !is_safe_segment(&req.mc_version) {
+        return Err(LauncherError::Message("Некорректная версия Minecraft".to_string()));
+    }
+
+    let root = servers_root_dir();
+    let (dir, is_custom) = match req.custom_dir {
+        Some(d) if !d.as_os_str().is_empty() => (unique_server_dir(&d, &name), true),
+        _ => (unique_server_dir(&root, &name), false),
+    };
+
+    fs::create_dir_all(&dir)?;
+
+    let mut props = ServerProperties::default();
+    props.server_port = req.port;
+    props.motd = name.clone();
+    props.write_to_file(&dir.join("server.properties"))?;
+
+    let eula_val = if req.eula_accepted { "true" } else { "false" };
+    fs::write(
+        dir.join("eula.txt"),
+        format!("#Mojang EULA\neula={eula_val}\n"),
+    )?;
+
+    let srv = ServerConfig {
+        id: Uuid::new_v4().to_string(),
+        name,
+        path: dir.clone(),
+        mc_version: req.mc_version,
+        core: req.core,
+        core_version: req.core_version.filter(|s| !s.trim().is_empty()),
+        memory_mb: req.memory_mb.max(512),
+        cpu_threads: req.cpu_threads.max(1),
+        gpu_mode: req.gpu_mode,
+        disk_limit_gb: req.disk_limit_gb.max(1),
+        eula_accepted: req.eula_accepted,
+        port: req.port,
+        created_at: Utc::now(),
+        ready: false,
+        cover: Some(
+            req.cover
+                .filter(|c| !c.trim().is_empty())
+                .unwrap_or_else(random_preset_cover),
+        ),
+        auto_restart_on_crash: false,
+        scheduled_restart_minutes: 0,
+    };
+
+    save_server_config(&srv)?;
+
+    if is_custom {
+        let mut extras = load_extra_server_paths();
+        if !extras.iter().any(|p| p == &dir) {
+            extras.push(dir);
+            save_extra_server_paths(&extras)?;
+        }
+    }
+
+    Ok(srv)
+}
+
+pub fn delete_server(app: &AppHandle, id: &str) -> AppResult<()> {
+    {
+        let mgr = app.state::<ServerManagerState>();
+        if mgr.0.lock().unwrap().contains_key(id) {
+            return Err(LauncherError::Message(
+                "Сначала остановите сервер перед удалением".to_string(),
+            ));
+        }
+    }
+    crate::network::stop_server_firewall(app, id);
+    let srv = get_server(id)?;
+    if srv.path.exists() {
+        fs::remove_dir_all(&srv.path)?;
+    }
+    let mut extras = load_extra_server_paths();
+    let before = extras.len();
+    extras.retain(|p| p != &srv.path);
+    if extras.len() != before {
+        save_extra_server_paths(&extras)?;
+    }
+    Ok(())
+}
+
+pub fn sign_server_eula(id: &str) -> AppResult<ServerConfig> {
+    let mut srv = get_server(id)?;
+    fs::write(
+        srv.path.join("eula.txt"),
+        "#Mojang EULA\neula=true\n",
+    )?;
+    srv.eula_accepted = true;
+    save_server_config(&srv)?;
+    Ok(srv)
+}
+
+pub fn update_server_cover(id: &str, cover: Option<String>) -> AppResult<ServerConfig> {
+    let mut srv = get_server(id)?;
+    srv.cover = cover.filter(|c| !c.trim().is_empty());
+    save_server_config(&srv)?;
+    Ok(srv)
+}
+
+pub fn update_server_automation(
+    id: &str,
+    auto_restart_on_crash: bool,
+    scheduled_restart_minutes: u32,
+) -> AppResult<ServerConfig> {
+    let mut srv = get_server(id)?;
+    srv.auto_restart_on_crash = auto_restart_on_crash;
+    srv.scheduled_restart_minutes = scheduled_restart_minutes;
+    save_server_config(&srv)?;
+    Ok(srv)
+}
+
+fn add_dir_to_zip<W: Write + std::io::Seek>(
+    zip: &mut zip::ZipWriter<W>,
+    base: &Path,
+    cur: &Path,
+) -> AppResult<()> {
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    for entry in fs::read_dir(cur)? {
+        let entry = entry?;
+        let p = entry.path();
+        let rel = p.strip_prefix(base).unwrap_or(&p);
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if rel_str == "backups" || rel_str.starts_with("backups/") || rel_str == "logs" || rel_str.starts_with("logs/") || rel_str == "installer.jar" {
+            continue;
+        }
+        if p.is_dir() {
+            let _ = zip.add_directory(format!("{rel_str}/"), opts);
+            add_dir_to_zip(zip, base, &p)?;
+        } else if p.is_file() {
+            zip.start_file(rel_str, opts)?;
+            let mut f = fs::File::open(&p)?;
+            std::io::copy(&mut f, zip)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn create_server_backup(id: &str, label: Option<&str>) -> AppResult<ServerBackupEntry> {
+    let srv = get_server(id)?;
+    let backups_dir = srv.path.join("backups");
+    fs::create_dir_all(&backups_dir)?;
+    let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let suffix = label
+        .map(sanitize_name)
+        .filter(|s| !s.is_empty() && s != "server")
+        .map(|s| format!("-{s}"))
+        .unwrap_or_default();
+    let filename = format!("backup-{ts}{suffix}.zip");
+    let dest = backups_dir.join(&filename);
+
+    let file = fs::File::create(&dest)?;
+    let mut zip = zip::ZipWriter::new(file);
+    add_dir_to_zip(&mut zip, &srv.path, &srv.path)?;
+    zip.finish()?;
+
+    let size_bytes = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    Ok(ServerBackupEntry {
+        filename,
+        size_bytes,
+        created_at: chrono::Local::now().format("%d.%m.%Y %H:%M").to_string(),
+    })
+}
+
+pub fn list_server_backups(id: &str) -> AppResult<Vec<ServerBackupEntry>> {
+    let srv = get_server(id)?;
+    let backups_dir = srv.path.join("backups");
+    if !backups_dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for entry in fs::read_dir(&backups_dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("zip") {
+            let meta = entry.metadata().ok();
+            let modified = meta
+                .as_ref()
+                .and_then(|m| m.modified().ok())
+                .map(|t| {
+                    let dt: DateTime<chrono::Local> = t.into();
+                    dt.format("%d.%m.%Y %H:%M").to_string()
+                })
+                .unwrap_or_default();
+            items.push(ServerBackupEntry {
+                filename: entry.file_name().to_string_lossy().to_string(),
+                size_bytes: meta.map(|m| m.len()).unwrap_or(0),
+                created_at: modified,
+            });
+        }
+    }
+    items.sort_by(|a, b| b.filename.cmp(&a.filename));
+    Ok(items)
+}
+
+pub fn restore_server_backup(app: &AppHandle, id: &str, filename: &str) -> AppResult<()> {
+    if !is_safe_segment(filename) {
+        return Err(LauncherError::Message("Некорректное имя файла".to_string()));
+    }
+    {
+        let mgr = app.state::<ServerManagerState>();
+        if mgr.0.lock().unwrap().contains_key(id) {
+            return Err(LauncherError::Message(
+                "Остановите сервер перед восстановлением бэкапа".to_string(),
+            ));
+        }
+    }
+    let srv = get_server(id)?;
+    let zip_path = srv.path.join("backups").join(filename);
+    if !zip_path.exists() {
+        return Err(LauncherError::Message("Файл бэкапа не найден".to_string()));
+    }
+    let file = fs::File::open(&zip_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let out_path = srv.path.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&out_path)?;
+        } else {
+            if let Some(parent) = out_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let mut out_file = fs::File::create(&out_path)?;
+            std::io::copy(&mut entry, &mut out_file)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn delete_server_backup(id: &str, filename: &str) -> AppResult<()> {
+    if !is_safe_segment(filename) {
+        return Err(LauncherError::Message("Некорректное имя файла".to_string()));
+    }
+    let srv = get_server(id)?;
+    let p = srv.path.join("backups").join(filename);
+    if p.exists() {
+        fs::remove_file(p)?;
+    }
+    Ok(())
+}
+
+pub fn get_server_properties(id: &str) -> AppResult<ServerProperties> {
+    let srv = get_server(id)?;
+    ServerProperties::from_file(&srv.path.join("server.properties"))
+}
+
+pub fn save_server_properties(id: &str, props: ServerProperties) -> AppResult<ServerConfig> {
+    let mut srv = get_server(id)?;
+    props.write_to_file(&srv.path.join("server.properties"))?;
+    srv.port = props.server_port;
+    save_server_config(&srv)?;
+    Ok(srv)
+}
+
+fn parse_player_event(line: &str) -> Option<(bool, String)> {
+    if let Some(idx) = line.find(" joined the game") {
+        let prefix = line[..idx].trim();
+        let name = prefix.rsplit([' ', ':']).next()?.trim();
+        if !name.is_empty() && name.len() <= 20 && !name.contains('[') {
+            return Some((true, name.to_string()));
+        }
+    } else if let Some(idx) = line.find(" left the game") {
+        let prefix = line[..idx].trim();
+        let name = prefix.rsplit([' ', ':']).next()?.trim();
+        if !name.is_empty() && name.len() <= 20 && !name.contains('[') {
+            return Some((false, name.to_string()));
+        }
+    }
+    None
+}
+
+fn emit_server_log(app: &AppHandle, server_id: &str, line: &str) {
+    let player_ev = parse_player_event(line);
+    {
+        let mgr = app.state::<ServerManagerState>();
+        let mut guard = mgr.0.lock().unwrap();
+        if let Some(handle) = guard.get_mut(server_id) {
+            if let Some((joined, pname)) = player_ev {
+                if joined {
+                    if !handle.online_players.contains(&pname) {
+                        handle.online_players.push(pname);
+                    }
+                } else {
+                    handle.online_players.retain(|p| p != &pname);
+                }
+            }
+            handle.logs.push(line.to_string());
+            if handle.logs.len() > 600 {
+                let drain = handle.logs.len() - 600;
+                handle.logs.drain(0..drain);
+            }
+        }
+    }
+    let _ = app.emit(
+        "server-log",
+        ServerLogEvent {
+            server_id: server_id.to_string(),
+            line: line.to_string(),
+        },
+    );
+}
+
+#[derive(Debug, Deserialize)]
+struct VanillaServerMeta {
+    downloads: Option<VanillaServerDownloads>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VanillaServerDownloads {
+    server: Option<VanillaServerArtifact>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VanillaServerArtifact {
+    url: String,
+    sha1: Option<String>,
+}
+
+pub async fn fetch_server_core_versions(
+    core: &ServerCore,
+    mc: &str,
+) -> AppResult<Vec<LoaderVersionEntry>> {
+    if !is_safe_segment(mc) {
+        return Err(LauncherError::Message("Некорректная версия Minecraft".to_string()));
+    }
+    let client = http_client();
+    match core {
+        ServerCore::Vanilla => Ok(vec![LoaderVersionEntry {
+            version: mc.to_string(),
+            stable: true,
+        }]),
+        ServerCore::Paper => {
+            let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{mc}/builds");
+            let resp = client.get(&url).send().await?;
+            if !resp.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let builds: Vec<PaperFillBuild> = resp.json().await.unwrap_or_default();
+            let mut found_stable = false;
+            let entries = builds
+                .into_iter()
+                .map(|b| {
+                    let is_stable = b.channel.as_deref() == Some("STABLE") && !found_stable;
+                    if is_stable {
+                        found_stable = true;
+                    }
+                    LoaderVersionEntry {
+                        version: b.id.to_string(),
+                        stable: is_stable,
+                    }
+                })
+                .collect();
+            Ok(entries)
+        }
+        ServerCore::Purpur => {
+            let url = format!("https://api.purpurmc.org/v2/purpur/{mc}");
+            let resp = client.get(&url).send().await?;
+            if !resp.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let data: PurpurBuildsResp = resp.json().await.unwrap_or(PurpurBuildsResp { builds: None });
+            let Some(builds) = data.builds else {
+                return Ok(Vec::new());
+            };
+            let latest = builds.latest.unwrap_or_default();
+            let entries = builds
+                .all
+                .into_iter()
+                .rev()
+                .map(|b| {
+                    let is_latest = !latest.is_empty() && b == latest;
+                    LoaderVersionEntry {
+                        version: b,
+                        stable: is_latest,
+                    }
+                })
+                .collect();
+            Ok(entries)
+        }
+        ServerCore::Fabric => fetch_loader_versions(&ModLoader::Fabric, mc).await,
+        ServerCore::Forge => fetch_loader_versions(&ModLoader::Forge, mc).await,
+        ServerCore::NeoForge => fetch_loader_versions(&ModLoader::NeoForge, mc).await,
+    }
+}
+
+pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<ServerConfig> {
+    let mut srv = get_server(server_id)?;
+    let client = http_client();
+    let mc = srv.mc_version.clone();
+
+    emit_server_log(app, server_id, &format!("[CubeX] Подготовка ядра {:?} ({mc})...", srv.core));
+
+    match srv.core {
+        ServerCore::Vanilla => {
+            let _ = ensure_vanilla_meta(&mc).await?;
+            let meta_path = crate::config::versions_dir()
+                .join(&mc)
+                .join(format!("{mc}.json"));
+            let raw = fs::read_to_string(meta_path)?;
+            let parsed: VanillaServerMeta = serde_json::from_str(&raw)?;
+            let dl = parsed
+                .downloads
+                .and_then(|d| d.server)
+                .ok_or_else(|| {
+                    LauncherError::Message(format!(
+                        "Для версии {mc} нет серверного файла Vanilla"
+                    ))
+                })?;
+
+            let dest = srv.path.join("server.jar");
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            emit_server_log(app, server_id, "[CubeX] Скачивание server.jar...");
+            download_file(&client, &dl.url, &dest, dl.sha1.as_deref()).await?;
+            srv.core_version = Some(mc);
+        }
+        ServerCore::Paper => {
+            let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{mc}/builds");
+            let resp = client.get(&url).send().await?;
+            if !resp.status().is_success() {
+                return Err(LauncherError::Message(format!(
+                    "Paper не найден для версии Minecraft {mc}"
+                )));
+            }
+            let builds: Vec<PaperFillBuild> = resp.json().await?;
+            let chosen = if let Some(req_ver) = srv.core_version.as_deref() {
+                let target_num = req_ver.trim_start_matches("build-");
+                builds
+                    .iter()
+                    .find(|b| b.id.to_string() == target_num)
+                    .or_else(|| builds.first())
+            } else {
+                builds
+                    .iter()
+                    .find(|b| b.channel.as_deref() == Some("STABLE"))
+                    .or_else(|| builds.first())
+            }
+            .ok_or_else(|| LauncherError::Message(format!("Нет сборок Paper для {mc}")))?;
+
+            let dl_url = chosen
+                .downloads
+                .as_ref()
+                .and_then(|d| d.get("server:default"))
+                .map(|d| d.url.clone())
+                .ok_or_else(|| {
+                    LauncherError::Message(format!("Не найдена ссылка на Paper #{}", chosen.id))
+                })?;
+
+            let dest = srv.path.join("server.jar");
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            emit_server_log(
+                app,
+                server_id,
+                &format!("[CubeX] Скачивание Paper #{}...", chosen.id),
+            );
+            download_file(&client, &dl_url, &dest, None).await?;
+            srv.core_version = Some(chosen.id.to_string());
+            fs::create_dir_all(srv.path.join("plugins"))?;
+        }
+        ServerCore::Purpur => {
+            let url = format!("https://api.purpurmc.org/v2/purpur/{mc}");
+            let resp = client.get(&url).send().await?;
+            if !resp.status().is_success() {
+                return Err(LauncherError::Message(format!(
+                    "Purpur не найден для версии Minecraft {mc}"
+                )));
+            }
+            let data: PurpurBuildsResp = resp.json().await?;
+            let build_id = srv
+                .core_version
+                .clone()
+                .filter(|v| !v.is_empty() && v != "latest")
+                .or_else(|| data.builds.and_then(|b| b.latest))
+                .unwrap_or_else(|| "latest".to_string());
+
+            let dl_url = format!("https://api.purpurmc.org/v2/purpur/{mc}/{build_id}/download");
+            let dest = srv.path.join("server.jar");
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            emit_server_log(
+                app,
+                server_id,
+                &format!("[CubeX] Скачивание Purpur #{build_id}..."),
+            );
+            download_file(&client, &dl_url, &dest, None).await?;
+            srv.core_version = Some(build_id);
+            fs::create_dir_all(srv.path.join("plugins"))?;
+        }
+        ServerCore::Fabric => {
+            let loaders = fetch_loader_versions(&ModLoader::Fabric, &mc).await?;
+            let loader_ver = srv
+                .core_version
+                .clone()
+                .filter(|v| loaders.iter().any(|l| &l.version == v))
+                .or_else(|| {
+                    loaders
+                        .iter()
+                        .find(|l| l.stable)
+                        .or_else(|| loaders.first())
+                        .map(|l| l.version.clone())
+                })
+                .ok_or_else(|| LauncherError::Message(format!("Fabric не найден для {mc}")))?;
+
+            let installers: Vec<FabricInstallerEntry> = client
+                .get("https://meta.fabricmc.net/v2/versions/installer")
+                .send()
+                .await?
+                .json()
+                .await?;
+            let inst_ver = installers
+                .iter()
+                .find(|i| i.stable)
+                .or_else(|| installers.first())
+                .map(|i| i.version.clone())
+                .ok_or_else(|| LauncherError::Message("Не найден установщик Fabric".to_string()))?;
+
+            let dl_url = format!(
+                "https://meta.fabricmc.net/v2/versions/loader/{mc}/{loader_ver}/{inst_ver}/server/jar"
+            );
+            let dest = srv.path.join("server.jar");
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            emit_server_log(
+                app,
+                server_id,
+                &format!("[CubeX] Скачивание Fabric Server {loader_ver}..."),
+            );
+            download_file(&client, &dl_url, &dest, None).await?;
+            srv.core_version = Some(loader_ver);
+            fs::create_dir_all(srv.path.join("mods"))?;
+        }
+        ServerCore::Forge | ServerCore::NeoForge => {
+            let ml = if srv.core == ServerCore::Forge {
+                ModLoader::Forge
+            } else {
+                ModLoader::NeoForge
+            };
+            let versions = fetch_loader_versions(&ml, &mc).await?;
+            let lv = srv
+                .core_version
+                .clone()
+                .filter(|v| versions.iter().any(|x| &x.version == v))
+                .or_else(|| {
+                    versions
+                        .iter()
+                        .find(|v| v.stable)
+                        .or_else(|| versions.first())
+                        .map(|v| v.version.clone())
+                })
+                .ok_or_else(|| {
+                    LauncherError::Message(format!("Не найдена версия загрузчика для {mc}"))
+                })?;
+
+            let installer_url = if srv.core == ServerCore::Forge {
+                format!(
+                    "https://maven.minecraftforge.net/net/minecraftforge/forge/{mc}-{lv}/forge-{mc}-{lv}-installer.jar"
+                )
+            } else {
+                format!(
+                    "https://maven.neoforged.net/releases/net/neoforged/neoforge/{lv}/neoforge-{lv}-installer.jar"
+                )
+            };
+
+            let installer_jar = srv.path.join("installer.jar");
+            emit_server_log(app, server_id, "[CubeX] Скачивание установщика сервера...");
+            download_file(&client, &installer_url, &installer_jar, None).await?;
+
+            let vanilla = ensure_vanilla_meta(&mc).await?;
+            let req_java = vanilla
+                .java_version
+                .as_ref()
+                .map(|j| j.major_version)
+                .unwrap_or(17)
+                .max(17);
+            let (java_bin, _) = pick_or_install_java(None, req_java).await?;
+
+            emit_server_log(app, server_id, "[CubeX] Установка серверных библиотек...");
+            let mut cmd = Command::new(&java_bin);
+            cmd.current_dir(&srv.path)
+                .arg("-jar")
+                .arg(&installer_jar)
+                .arg("--installServer")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x08000000);
+            }
+
+            let app_c = app.clone();
+            let sid = server_id.to_string();
+            let status = tokio::task::spawn_blocking(move || -> AppResult<std::process::ExitStatus> {
+                let mut child = cmd.spawn()?;
+                let stdout = child.stdout.take();
+                let stderr = child.stderr.take();
+                let a1 = app_c.clone();
+                let s1 = sid.clone();
+                let t1 = stdout.map(|o| {
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(o).lines().map_while(Result::ok) {
+                            emit_server_log(&a1, &s1, &line);
+                        }
+                    })
+                });
+                let a2 = app_c.clone();
+                let s2 = sid.clone();
+                let t2 = stderr.map(|e| {
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(e).lines().map_while(Result::ok) {
+                            emit_server_log(&a2, &s2, &line);
+                        }
+                    })
+                });
+                let st = child.wait()?;
+                if let Some(h) = t1 {
+                    let _ = h.join();
+                }
+                if let Some(h) = t2 {
+                    let _ = h.join();
+                }
+                Ok(st)
+            })
+            .await
+            .map_err(|e| LauncherError::Message(e.to_string()))??;
+
+            let _ = fs::remove_file(&installer_jar);
+            if !status.success() {
+                return Err(LauncherError::Message(
+                    "Ошибка при установке серверного ядра".to_string(),
+                ));
+            }
+            srv.core_version = Some(lv);
+            fs::create_dir_all(srv.path.join("mods"))?;
+        }
+    }
+
+    srv.ready = true;
+    save_server_config(&srv)?;
+    emit_server_log(app, server_id, "[CubeX] Ядро сервера готово к запуску.");
+    Ok(srv)
+}
+
+pub async fn change_server_core(
+    app: &AppHandle,
+    server_id: &str,
+    core: ServerCore,
+    mc_version: String,
+    core_version: Option<String>,
+) -> AppResult<ServerConfig> {
+    {
+        let mgr = app.state::<ServerManagerState>();
+        if mgr.0.lock().unwrap().contains_key(server_id) {
+            return Err(LauncherError::Message(
+                "Остановите сервер перед сменой ядра".to_string(),
+            ));
+        }
+    }
+    if !is_safe_segment(&mc_version) {
+        return Err(LauncherError::Message("Некорректная версия".to_string()));
+    }
+    let mut srv = get_server(server_id)?;
+    if srv.path.join("world").exists() {
+        let _ = create_server_backup(server_id, Some("before-core-switch"));
+    }
+    srv.core = core;
+    srv.mc_version = mc_version;
+    srv.core_version = core_version.filter(|s| !s.trim().is_empty());
+    srv.ready = false;
+    save_server_config(&srv)?;
+    prepare_server_core(app, server_id).await
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                total += dir_size_bytes(&p);
+            } else if let Ok(m) = entry.metadata() {
+                total += m.len();
+            }
+        }
+    }
+    total
+}
+
+fn find_win_args_file(dir: &Path) -> Option<PathBuf> {
+    let lib_root = dir.join("libraries");
+    let mut stack = vec![lib_root];
+    while let Some(cur) = stack.pop() {
+        if let Ok(entries) = fs::read_dir(cur) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.file_name().and_then(|n| n.to_str()) == Some("win_args.txt") {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
+    {
+        let mgr = app.state::<ServerManagerState>();
+        if mgr.0.lock().unwrap().contains_key(server_id) {
+            return Err(LauncherError::Message("Сервер уже запущен".to_string()));
+        }
+    }
+
+    let srv = get_server(server_id)?;
+    if !srv.eula_accepted {
+        return Err(LauncherError::Message(
+            "Подпишите лицензионное соглашение EULA перед запуском сервера".to_string(),
+        ));
+    }
+
+    let _ = crate::network::sync_server_firewall(app, server_id).await;
+    let used_mb = dir_size_bytes(&srv.path) / (1024 * 1024);
+    let limit_mb = (srv.disk_limit_gb as u64) * 1024;
+    if used_mb > limit_mb {
+        return Err(LauncherError::Message(format!(
+            "Превышена дисковая квота сервера ({used_mb} МБ / {limit_mb} МБ)"
+        )));
+    }
+
+    let srv = if !srv.ready {
+        prepare_server_core(app, server_id).await?
+    } else {
+        srv
+    };
+
+    let vanilla = ensure_vanilla_meta(&srv.mc_version).await?;
+    let req_java = vanilla
+        .java_version
+        .as_ref()
+        .map(|j| j.major_version)
+        .unwrap_or(8);
+    let (java_bin, _) = pick_or_install_java(None, req_java).await?;
+
+    let mut cmd = Command::new(&java_bin);
+    cmd.current_dir(&srv.path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+
+    cmd.arg(format!("-Xmx{}M", srv.memory_mb));
+    cmd.arg(format!("-Xms{}M", (srv.memory_mb / 2).max(512)));
+    cmd.arg(format!("-XX:ActiveProcessorCount={}", srv.cpu_threads));
+
+    let server_jar = srv.path.join("server.jar");
+    if server_jar.exists() {
+        cmd.arg("-jar").arg(&server_jar).arg("nogui");
+    } else if let Some(args_file) = find_win_args_file(&srv.path) {
+        cmd.arg(format!("@{}", args_file.to_string_lossy())).arg("nogui");
+    } else {
+        return Err(LauncherError::Message(
+            "Не найден запускаемый файл сервера (переустановите ядро)".to_string(),
+        ));
+    }
+
+    let mut child = cmd.spawn()?;
+    let pid = child.id();
+    let stdin = child.stdin.take();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let child_arc = Arc::new(Mutex::new(Some(child)));
+
+    {
+        let mgr = app.state::<ServerManagerState>();
+        mgr.0.lock().unwrap().insert(
+            server_id.to_string(),
+            RunningServerHandle {
+                pid,
+                stdin,
+                child: Arc::clone(&child_arc),
+                started_at: Utc::now().timestamp(),
+                logs: vec![format!(
+                    "[CubeX] Запуск сервера «{}» (порт {}, ОЗУ {} МБ, CPU {} потоков)",
+                    srv.name, srv.port, srv.memory_mb, srv.cpu_threads
+                )],
+                manual_stop: false,
+                online_players: Vec::new(),
+            },
+        );
+    }
+
+    let _ = app.emit(
+        "server-status",
+        ServerStatusEvent {
+            server_id: server_id.to_string(),
+            running: true,
+        },
+    );
+
+    if let Some(out) = stdout {
+        let ah = app.clone();
+        let sid = server_id.to_string();
+        std::thread::spawn(move || {
+            for line in BufReader::new(out).lines().map_while(Result::ok) {
+                emit_server_log(&ah, &sid, &line);
+            }
+        });
+    }
+
+    if let Some(err) = stderr {
+        let ah = app.clone();
+        let sid = server_id.to_string();
+        std::thread::spawn(move || {
+            for line in BufReader::new(err).lines().map_while(Result::ok) {
+                emit_server_log(&ah, &sid, &format!("[ERR] {line}"));
+            }
+        });
+    }
+
+    if srv.scheduled_restart_minutes > 0 {
+        let ah_sched = app.clone();
+        let sid_sched = server_id.to_string();
+        let mins = srv.scheduled_restart_minutes;
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs((mins as u64) * 60));
+            let is_same = {
+                let mgr = ah_sched.state::<ServerManagerState>();
+                let guard = mgr.0.lock().unwrap();
+                guard.get(&sid_sched).map(|h| h.pid == pid).unwrap_or(false)
+            };
+            if is_same {
+                let _ = send_server_command(
+                    &ah_sched,
+                    &sid_sched,
+                    "say Плановый перезапуск сервера через 10 секунд...",
+                );
+                std::thread::sleep(std::time::Duration::from_secs(10));
+                {
+                    let mgr = ah_sched.state::<ServerManagerState>();
+                    let mut guard = mgr.0.lock().unwrap();
+                    if let Some(h) = guard.get_mut(&sid_sched) {
+                        if h.pid == pid {
+                            h.manual_stop = true;
+                        }
+                    }
+                }
+                let _ = stop_server(&ah_sched, &sid_sched, false);
+                for _ in 0..30 {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    let running = ah_sched
+                        .state::<ServerManagerState>()
+                        .0
+                        .lock()
+                        .unwrap()
+                        .contains_key(&sid_sched);
+                    if !running {
+                        break;
+                    }
+                }
+                let _ = tauri::async_runtime::block_on(start_server(&ah_sched, &sid_sched));
+            }
+        });
+    }
+
+    let ah_wait = app.clone();
+    let sid_wait = server_id.to_string();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let mut guard = child_arc.lock().unwrap();
+        let exited = match guard.as_mut() {
+            Some(c) => match c.try_wait() {
+                Ok(Some(st)) => Some(st.code().unwrap_or(0)),
+                Ok(None) => None,
+                Err(_) => Some(-1),
+            },
+            None => Some(0),
+        };
+        if let Some(code) = exited {
+            drop(guard);
+            emit_server_log(
+                &ah_wait,
+                &sid_wait,
+                &format!("[CubeX] Сервер остановлен (код {code})"),
+            );
+            let was_manual = {
+                let mgr = ah_wait.state::<ServerManagerState>();
+                let mut mguard = mgr.0.lock().unwrap();
+                let m = mguard.get(&sid_wait).map(|h| h.manual_stop).unwrap_or(true);
+                mguard.remove(&sid_wait);
+                m
+            };
+            let _ = ah_wait.emit(
+                "server-status",
+                ServerStatusEvent {
+                    server_id: sid_wait.clone(),
+                    running: false,
+                },
+            );
+            if !was_manual && code != 0 {
+                if let Ok(cfg) = get_server(&sid_wait) {
+                    if cfg.auto_restart_on_crash {
+                        let ah_re = ah_wait.clone();
+                        let sid_re = sid_wait.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(5));
+                            let _ = tauri::async_runtime::block_on(start_server(&ah_re, &sid_re));
+                        });
+                    }
+                }
+            }
+            break;
+        }
+    });
+
+    Ok(())
+}
+
+pub fn send_server_command(app: &AppHandle, server_id: &str, command: &str) -> AppResult<()> {
+    let clean = command.trim();
+    if clean.is_empty() {
+        return Ok(());
+    }
+    {
+        let mgr = app.state::<ServerManagerState>();
+        let mut guard = mgr.0.lock().unwrap();
+        let handle = guard
+            .get_mut(server_id)
+            .ok_or_else(|| LauncherError::Message("Сервер не запущен".to_string()))?;
+        if let Some(stdin) = handle.stdin.as_mut() {
+            writeln!(stdin, "{clean}")?;
+            stdin.flush()?;
+        }
+    }
+    emit_server_log(app, server_id, &format!("> {clean}"));
+    Ok(())
+}
+
+pub fn stop_server(app: &AppHandle, server_id: &str, force: bool) -> AppResult<()> {
+    let mgr = app.state::<ServerManagerState>();
+    let mut guard = mgr.0.lock().unwrap();
+    let handle = guard
+        .get_mut(server_id)
+        .ok_or_else(|| LauncherError::Message("Сервер не запущен".to_string()))?;
+
+    handle.manual_stop = true;
+    if force {
+        if let Some(child) = handle.child.lock().unwrap().as_mut() {
+            let _ = child.kill();
+        }
+    } else if let Some(stdin) = handle.stdin.as_mut() {
+        writeln!(stdin, "stop")?;
+        stdin.flush()?;
+    }
+    Ok(())
+}
+
+pub fn get_server_logs(app: &AppHandle, server_id: &str) -> AppResult<Vec<String>> {
+    {
+        let mgr = app.state::<ServerManagerState>();
+        let guard = mgr.0.lock().unwrap();
+        if let Some(h) = guard.get(server_id) {
+            return Ok(h.logs.clone());
+        }
+    }
+    let srv = get_server(server_id)?;
+    let log_file = srv.path.join("logs").join("latest.log");
+    if log_file.exists() {
+        let raw = fs::read_to_string(log_file)?;
+        let lines: Vec<String> = raw.lines().rev().take(300).map(|s| s.to_string()).collect();
+        return Ok(lines.into_iter().rev().collect());
+    }
+    Ok(Vec::new())
+}
+
+pub fn get_server_metrics(app: &AppHandle, server_id: &str) -> AppResult<ServerMetrics> {
+    let srv = get_server(server_id)?;
+    let disk_used_mb = dir_size_bytes(&srv.path) / (1024 * 1024);
+
+    let (running, pid, started_at, online_players) = {
+        let mgr = app.state::<ServerManagerState>();
+        let guard = mgr.0.lock().unwrap();
+        if let Some(h) = guard.get(server_id) {
+            (true, Some(h.pid), h.started_at, h.online_players.clone())
+        } else {
+            (false, None, 0, Vec::new())
+        }
+    };
+
+    if let Some(p) = pid {
+        let mut sys = System::new();
+        let sys_pid = Pid::from_u32(p);
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[sys_pid]),
+            true,
+            ProcessRefreshKind::everything(),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[sys_pid]),
+            true,
+            ProcessRefreshKind::everything(),
+        );
+        let total_cores = sys.cpus().len().max(1) as f32;
+        let (cpu_percent, ram_used_mb) = sys
+            .process(sys_pid)
+            .map(|proc| {
+                (
+                    (proc.cpu_usage() / total_cores).clamp(0.0, 100.0),
+                    proc.memory() / (1024 * 1024),
+                )
+            })
+            .unwrap_or((0.0, 0));
+        let uptime_sec = (Utc::now().timestamp() - started_at).max(0) as u64;
+        return Ok(ServerMetrics {
+            running,
+            pid,
+            cpu_percent,
+            ram_used_mb,
+            disk_used_mb,
+            uptime_sec,
+            online_players,
+        });
+    }
+
+    Ok(ServerMetrics {
+        running: false,
+        pid: None,
+        cpu_percent: 0.0,
+        ram_used_mb: 0,
+        disk_used_mb,
+        uptime_sec: 0,
+        online_players: Vec::new(),
+    })
+}
+
+fn server_datapacks_dir(srv: &ServerConfig) -> PathBuf {
+    let level = ServerProperties::from_file(&srv.path.join("server.properties"))
+        .map(|p| p.level_name)
+        .unwrap_or_else(|_| "world".to_string());
+    let clean = if level.trim().is_empty() {
+        "world".to_string()
+    } else {
+        level
+    };
+    srv.path.join(clean).join("datapacks")
+}
+
+pub async fn search_server_content(
+    server_id: &str,
+    query: &str,
+    offset: u32,
+    content_kind: Option<String>,
+) -> AppResult<ModrinthSearchResult> {
+    let srv = get_server(server_id)?;
+    if content_kind.as_deref() == Some("datapack") {
+        let facets_json = format!(
+            r#"[["project_type:datapack"],["versions:{}"]]"#,
+            srv.mc_version
+        );
+        let resp = http_client()
+            .get("https://api.modrinth.com/v2/search")
+            .query(&[
+                ("query", query),
+                ("facets", facets_json.as_str()),
+                ("limit", "20"),
+                ("offset", &offset.to_string()),
+            ])
+            .send()
+            .await?;
+        return Ok(resp.json().await?);
+    }
+    match srv.core {
+        ServerCore::Paper | ServerCore::Purpur => {
+            let mut facets = vec![
+                r#"["project_type:plugin"]"#.to_string(),
+                format!(r#"["versions:{}"]"#, srv.mc_version),
+            ];
+            let cat = if srv.core == ServerCore::Purpur {
+                "purpur"
+            } else {
+                "paper"
+            };
+            facets.push(format!(r#"["categories:{cat}","categories:spigot"]"#));
+            let facets_json = format!("[{}]", facets.join(","));
+            let resp = http_client()
+                .get("https://api.modrinth.com/v2/search")
+                .query(&[
+                    ("query", query),
+                    ("facets", facets_json.as_str()),
+                    ("limit", "20"),
+                    ("offset", &offset.to_string()),
+                ])
+                .send()
+                .await?;
+            Ok(resp.json().await?)
+        }
+        ServerCore::Fabric => {
+            search_modrinth(query, "mod", &srv.mc_version, &ModLoader::Fabric, offset).await
+        }
+        ServerCore::Forge => {
+            search_modrinth(query, "mod", &srv.mc_version, &ModLoader::Forge, offset).await
+        }
+        ServerCore::NeoForge => {
+            search_modrinth(query, "mod", &srv.mc_version, &ModLoader::NeoForge, offset).await
+        }
+        ServerCore::Vanilla => Ok(ModrinthSearchResult {
+            hits: Vec::new(),
+            total_hits: 0,
+        }),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ModrinthVer {
+    version_type: String,
+    files: Vec<ModrinthFileItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModrinthFileItem {
+    url: String,
+    filename: String,
+    primary: bool,
+}
+
+pub async fn install_server_content(
+    server_id: &str,
+    project_id: &str,
+    content_kind: Option<String>,
+) -> AppResult<String> {
+    if !is_safe_segment(project_id) {
+        return Err(LauncherError::Message("Некорректный ID".to_string()));
+    }
+    let srv = get_server(server_id)?;
+    let is_datapack = content_kind.as_deref() == Some("datapack");
+    let (target_dir, loader_filter) = if is_datapack {
+        (server_datapacks_dir(&srv), None)
+    } else {
+        match srv.core {
+            ServerCore::Paper => (srv.path.join("plugins"), Some(r#"["paper","spigot","bukkit"]"#)),
+            ServerCore::Purpur => (srv.path.join("plugins"), Some(r#"["purpur","paper","spigot"]"#)),
+            ServerCore::Fabric => (srv.path.join("mods"), Some(r#"["fabric"]"#)),
+            ServerCore::Forge => (srv.path.join("mods"), Some(r#"["forge"]"#)),
+            ServerCore::NeoForge => (srv.path.join("mods"), Some(r#"["neoforge"]"#)),
+            ServerCore::Vanilla => {
+                return Err(LauncherError::Message(
+                    "Vanilla-сервер не поддерживает моды и плагины".to_string(),
+                ))
+            }
+        }
+    };
+    fs::create_dir_all(&target_dir)?;
+
+    let mut params = vec![("game_versions", format!(r#"["{}"]"#, srv.mc_version))];
+    if let Some(lf) = loader_filter {
+        params.push(("loaders", lf.to_string()));
+    }
+
+    let url = format!("https://api.modrinth.com/v2/project/{project_id}/version");
+    let versions: Vec<ModrinthVer> = http_client().get(url).query(&params).send().await?.json().await?;
+    let chosen = versions
+        .iter()
+        .find(|v| v.version_type == "release")
+        .or_else(|| versions.first())
+        .ok_or_else(|| LauncherError::Message("Нет совместимой версии".to_string()))?;
+
+    let file = chosen
+        .files
+        .iter()
+        .find(|f| f.primary)
+        .or_else(|| chosen.files.first())
+        .ok_or_else(|| LauncherError::Message("Файл не найден".to_string()))?;
+
+    if !is_safe_segment(&file.filename) {
+        return Err(LauncherError::Message("Некорректное имя файла".to_string()));
+    }
+    let dest = target_dir.join(&file.filename);
+    download_file(&http_client(), &file.url, &dest, None).await?;
+    Ok(file.filename.clone())
+}
+
+pub fn list_server_content(
+    server_id: &str,
+    content_kind: Option<String>,
+) -> AppResult<Vec<ServerContentFile>> {
+    let srv = get_server(server_id)?;
+    let dir = if content_kind.as_deref() == Some("datapack") {
+        server_datapacks_dir(&srv)
+    } else {
+        let folder = match srv.core {
+            ServerCore::Paper | ServerCore::Purpur => "plugins",
+            _ => "mods",
+        };
+        srv.path.join(folder)
+    };
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut items = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.path().is_file() {
+            items.push(ServerContentFile {
+                filename: entry.file_name().to_string_lossy().to_string(),
+                size_bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
+            });
+        }
+    }
+    items.sort_by(|a, b| a.filename.to_lowercase().cmp(&b.filename.to_lowercase()));
+    Ok(items)
+}
+
+pub fn remove_server_content(
+    server_id: &str,
+    filename: &str,
+    content_kind: Option<String>,
+) -> AppResult<()> {
+    if !is_safe_segment(filename) {
+        return Err(LauncherError::Message("Некорректное имя файла".to_string()));
+    }
+    let srv = get_server(server_id)?;
+    let p = if content_kind.as_deref() == Some("datapack") {
+        server_datapacks_dir(&srv).join(filename)
+    } else {
+        let folder = match srv.core {
+            ServerCore::Paper | ServerCore::Purpur => "plugins",
+            _ => "mods",
+        };
+        srv.path.join(folder).join(filename)
+    };
+    if p.exists() {
+        fs::remove_file(p)?;
+    }
+    Ok(())
+}
+
+pub async fn update_server_content(server_id: &str) -> AppResult<u32> {
+    let srv = get_server(server_id)?;
+    let (dir, loaders): (PathBuf, Vec<&str>) = match srv.core {
+        ServerCore::Paper => (srv.path.join("plugins"), vec!["paper", "spigot", "bukkit"]),
+        ServerCore::Purpur => (srv.path.join("plugins"), vec!["purpur", "paper", "spigot"]),
+        ServerCore::Fabric => (srv.path.join("mods"), vec!["fabric"]),
+        ServerCore::Forge => (srv.path.join("mods"), vec!["forge"]),
+        ServerCore::NeoForge => (srv.path.join("mods"), vec!["neoforge"]),
+        ServerCore::Vanilla => return Ok(0),
+    };
+    crate::modrinth::update_modrinth_folder(&dir, &srv.mc_version, &loaders).await
+}
+
+pub fn copy_local_file_to_server_content(
+    server_id: &str,
+    content_kind: Option<String>,
+    src_path: &str,
+) -> AppResult<String> {
+    let srv = get_server(server_id)?;
+    let src = Path::new(src_path);
+    if !src.is_file() {
+        return Err(LauncherError::Message("Файл не найден".to_string()));
+    }
+    let filename = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| LauncherError::Message("Некорректное имя файла".to_string()))?;
+    if !is_safe_segment(filename) {
+        return Err(LauncherError::Message("Некорректное имя файла".to_string()));
+    }
+    let dir = if content_kind.as_deref() == Some("datapack") {
+        server_datapacks_dir(&srv)
+    } else {
+        match srv.core {
+            ServerCore::Paper | ServerCore::Purpur => srv.path.join("plugins"),
+            ServerCore::Fabric | ServerCore::Forge | ServerCore::NeoForge => srv.path.join("mods"),
+            ServerCore::Vanilla => {
+                return Err(LauncherError::Message(
+                    "Vanilla-сервер не поддерживает моды и плагины".to_string(),
+                ))
+            }
+        }
+    };
+    fs::create_dir_all(&dir)?;
+    fs::copy(src, dir.join(filename))?;
+    Ok(filename.to_string())
+}
