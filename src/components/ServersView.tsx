@@ -66,6 +66,8 @@ export function ServersView({ onNotify }: Props) {
 
   const [setupServerId, setSetupServerId] = useState<string | null>(null);
   const [setupLogs, setSetupLogs] = useState<string[]>([]);
+  const [setupCancelling, setSetupCancelling] = useState(false);
+  const setupCancelledRef = useRef(false);
   const setupEndRef = useRef<HTMLDivElement | null>(null);
 
   const loadServers = async () => {
@@ -184,16 +186,25 @@ export function ServersView({ onNotify }: Props) {
       setEulaAccepted(false);
       await loadServers();
 
+      setSetupCancelling(false);
+      setupCancelledRef.current = false;
       setSetupServerId(created.id);
       setSetupLogs([tr(`Создание сервера «${created.name}»...`, `Creating server "${created.name}"...`)]);
       try {
         await api.setupServerCore(created.id);
+        if (setupCancelledRef.current) return;
         await loadServers();
         onNotify(tr(`Сервер «${created.name}» готов`, `Server "${created.name}" is ready`));
         setSetupServerId(null);
         setActiveServerId(created.id);
       } catch (err) {
-        onNotify(String(err), true);
+        const msg = String(err);
+        if (setupCancelledRef.current || msg.includes("отменена")) {
+          await loadServers();
+          onNotify(tr("Установка сервера отменена", "Server installation cancelled"));
+        } else {
+          onNotify(msg, true);
+        }
         setSetupServerId(null);
       }
     } catch (err) {
@@ -601,6 +612,34 @@ export function ServersView({ onNotify }: Props) {
                     </div>
                   ))}
                   <div ref={setupEndRef} />
+                </div>
+                <div className="modal-footer">
+                  <button
+                    type="button"
+                    className="btn danger"
+                    disabled={setupCancelling}
+                    onClick={async () => {
+                      if (!setupServerId || setupCancelling) return;
+                      setupCancelledRef.current = true;
+                      setSetupCancelling(true);
+                      setSetupLogs((prev) => [
+                        ...prev,
+                        tr(
+                          "Отмена установки и удаление файлов сервера...",
+                          "Cancelling installation and removing server files..."
+                        ),
+                      ]);
+                      try {
+                        await api.cancelDownload(`server:${setupServerId}`);
+                      } catch {
+                        // ignore
+                      }
+                    }}
+                  >
+                    {setupCancelling
+                      ? tr("Отмена...", "Cancelling...")
+                      : tr("Отменить загрузку", "Cancel download")}
+                  </button>
                 </div>
               </div>
             </div>

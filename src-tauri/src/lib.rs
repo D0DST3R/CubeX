@@ -712,7 +712,25 @@ fn create_new_server(req: CreateServerRequest) -> AppResult<ServerConfig> {
 
 #[tauri::command]
 async fn setup_server_core(app: AppHandle, server_id: String) -> AppResult<ServerConfig> {
-    prepare_server_core(&app, &server_id).await
+    let key = format!("server:{server_id}");
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<DownloadCancelState>();
+        state
+            .0
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Arc::clone(&cancel_flag));
+    }
+    let res = prepare_server_core(&app, &server_id, Some(Arc::clone(&cancel_flag))).await;
+    {
+        let state = app.state::<DownloadCancelState>();
+        state.0.lock().unwrap().remove(&key);
+    }
+    if res.is_err() && cancel_flag.load(Ordering::Relaxed) {
+        let _ = delete_server(&app, &server_id);
+    }
+    res
 }
 
 #[tauri::command]

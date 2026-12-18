@@ -777,12 +777,155 @@ pub async fn fetch_server_core_versions(
     }
 }
 
-pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<ServerConfig> {
+async fn download_server_file(
+    app: &AppHandle,
+    server_id: &str,
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    label: &str,
+    cancel_flag: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> AppResult<()> {
+    use futures_util::StreamExt;
+    use std::io::Write;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let is_cancelled = || {
+        cancel_flag
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    };
+
+    if is_cancelled() {
+        return Err(LauncherError::Message("Установка сервера отменена".to_string()));
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp_path = dest.with_extension("part");
+    let _ = fs::remove_file(&tmp_path);
+
+    let cancel_wait = async {
+        if cancel_flag.is_none() {
+            std::future::pending::<()>().await;
+        }
+        loop {
+            if is_cancelled() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+        }
+    };
+
+    let resp = tokio::select! {
+        r = client.get(url).timeout(Duration::from_secs(600)).send() => r?,
+        _ = cancel_wait => {
+            return Err(LauncherError::Message("Установка сервера отменена".to_string()));
+        }
+    };
+
+    if !resp.status().is_success() {
+        return Err(LauncherError::Message(format!(
+            "Ошибка скачивания {label}: HTTP {}",
+            resp.status()
+        )));
+    }
+
+    let total = resp.content_length();
+    let mut stream = resp.bytes_stream();
+    let mut file = fs::File::create(&tmp_path)?;
+    let mut downloaded: u64 = 0;
+    let mut last_emit = Instant::now();
+
+    loop {
+        if is_cancelled() {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(LauncherError::Message("Установка сервера отменена".to_string()));
+        }
+        let next_chunk = tokio::select! {
+            c = stream.next() => c,
+            _ = async {
+                if cancel_flag.is_none() {
+                    std::future::pending::<()>().await;
+                }
+                loop {
+                    if is_cancelled() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(80)).await;
+                }
+            } => {
+                drop(file);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(LauncherError::Message("Установка сервера отменена".to_string()));
+            }
+        };
+
+        match next_chunk {
+            Some(Ok(chunk)) => {
+                file.write_all(&chunk)?;
+                downloaded += chunk.len() as u64;
+                if last_emit.elapsed() >= Duration::from_millis(1200) {
+                    last_emit = Instant::now();
+                    let mb = downloaded as f64 / (1024.0 * 1024.0);
+                    if let Some(tot) = total.filter(|&t| t > 0) {
+                        let tot_mb = tot as f64 / (1024.0 * 1024.0);
+                        let pct = ((downloaded as f64 / tot as f64) * 100.0).min(100.0);
+                        emit_server_log(
+                            app,
+                            server_id,
+                            &format!("[CubeX] {label}: {mb:.1} / {tot_mb:.1} МБ ({pct:.0}%)"),
+                        );
+                    } else {
+                        emit_server_log(
+                            app,
+                            server_id,
+                            &format!("[CubeX] {label}: {mb:.1} МБ..."),
+                        );
+                    }
+                }
+            }
+            Some(Err(e)) => {
+                drop(file);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(LauncherError::from(e));
+            }
+            None => break,
+        }
+    }
+
+    file.flush()?;
+    drop(file);
+    if dest.exists() {
+        let _ = fs::remove_file(dest);
+    }
+    fs::rename(&tmp_path, dest)?;
+    Ok(())
+}
+
+pub async fn prepare_server_core(
+    app: &AppHandle,
+    server_id: &str,
+    cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> AppResult<ServerConfig> {
+    use std::sync::atomic::Ordering;
+    let is_cancelled = || {
+        cancel_flag
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    };
+
     let mut srv = get_server(server_id)?;
     let client = http_client();
     let mc = srv.mc_version.clone();
 
     emit_server_log(app, server_id, &format!("[CubeX] Подготовка ядра {:?} ({mc})...", srv.core));
+    if is_cancelled() {
+        return Err(LauncherError::Message("Установка сервера отменена".to_string()));
+    }
 
     match srv.core {
         ServerCore::Vanilla => {
@@ -799,7 +942,16 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
             emit_server_log(app, server_id, "[CubeX] Скачивание server.jar...");
 
             if let Some(dl) = parsed.downloads.and_then(|d| d.server) {
-                download_file(&client, &dl.url, &dest, dl.sha1.as_deref()).await?;
+                download_server_file(
+                    app,
+                    server_id,
+                    &client,
+                    &dl.url,
+                    &dest,
+                    "Vanilla server.jar",
+                    cancel_flag.as_ref(),
+                )
+                .await?;
             } else {
                 let series = mc.split('.').take(2).collect::<Vec<_>>().join(".");
                 let mut candidates = vec![format!(
@@ -871,7 +1023,16 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
                 server_id,
                 &format!("[CubeX] Скачивание Paper #{}...", chosen.id),
             );
-            download_file(&client, &dl_url, &dest, None).await?;
+            download_server_file(
+                app,
+                server_id,
+                &client,
+                &dl_url,
+                &dest,
+                &format!("Paper #{}", chosen.id),
+                cancel_flag.as_ref(),
+            )
+            .await?;
             srv.core_version = Some(chosen.id.to_string());
             fs::create_dir_all(srv.path.join("plugins"))?;
         }
@@ -901,7 +1062,16 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
                 server_id,
                 &format!("[CubeX] Скачивание Purpur #{build_id}..."),
             );
-            download_file(&client, &dl_url, &dest, None).await?;
+            download_server_file(
+                app,
+                server_id,
+                &client,
+                &dl_url,
+                &dest,
+                &format!("Purpur #{build_id}"),
+                cancel_flag.as_ref(),
+            )
+            .await?;
             srv.core_version = Some(build_id);
             fs::create_dir_all(srv.path.join("plugins"))?;
         }
@@ -952,7 +1122,16 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
                         server_id,
                         &format!("[CubeX] Скачивание Fabric Installer {inst_ver}..."),
                     );
-                    download_file(&client, installer_url, &inst_jar, None).await?;
+                    download_server_file(
+                        app,
+                        server_id,
+                        &client,
+                        installer_url,
+                        &inst_jar,
+                        &format!("Fabric Installer {inst_ver}"),
+                        cancel_flag.as_ref(),
+                    )
+                    .await?;
                 }
 
                 emit_server_log(
@@ -990,7 +1169,27 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
                             }
                         });
                     }
-                    if let Ok(status) = child.wait().await {
+                    let wait_res = tokio::select! {
+                        st = child.wait() => Some(st),
+                        _ = async {
+                            if cancel_flag.is_none() {
+                                std::future::pending::<()>().await;
+                            }
+                            loop {
+                                if is_cancelled() {
+                                    break;
+                                }
+                                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                            }
+                        } => {
+                            let _ = child.kill().await;
+                            None
+                        }
+                    };
+                    if wait_res.is_none() {
+                        return Err(LauncherError::Message("Установка сервера отменена".to_string()));
+                    }
+                    if let Some(Ok(status)) = wait_res {
                         if status.success() && srv.path.join("fabric-server-launch.jar").exists() {
                             installed_with_cli = true;
                         }
@@ -1050,16 +1249,28 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
 
             let installer_jar = srv.path.join("installer.jar");
             emit_server_log(app, server_id, "[CubeX] Скачивание установщика сервера...");
-            download_file(&client, &installer_url, &installer_jar, None).await?;
+            download_server_file(
+                app,
+                server_id,
+                &client,
+                &installer_url,
+                &installer_jar,
+                "Установщик ядра",
+                cancel_flag.as_ref(),
+            )
+            .await?;
 
             let vanilla = ensure_vanilla_meta(&mc).await?;
             let req_java = vanilla
                 .java_version
                 .as_ref()
                 .map(|j| j.major_version)
-                .unwrap_or(17)
-                .max(17);
+                .unwrap_or(8);
             let (java_bin, _) = pick_or_install_java(None, None, req_java).await?;
+            if is_cancelled() {
+                let _ = fs::remove_file(&installer_jar);
+                return Err(LauncherError::Message("Установка сервера отменена".to_string()));
+            }
 
             emit_server_log(app, server_id, "[CubeX] Установка серверных библиотек...");
             let mut cmd = Command::new(&java_bin);
@@ -1078,6 +1289,7 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
 
             let app_c = app.clone();
             let sid = server_id.to_string();
+            let cflag_blk = cancel_flag.clone();
             let status = tokio::task::spawn_blocking(move || -> AppResult<std::process::ExitStatus> {
                 let mut child = cmd.spawn()?;
                 let stdout = child.stdout.take();
@@ -1100,7 +1312,27 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
                         }
                     })
                 });
-                let st = child.wait()?;
+                let st = loop {
+                    if cflag_blk
+                        .as_ref()
+                        .map(|f| f.load(Ordering::Relaxed))
+                        .unwrap_or(false)
+                    {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if let Some(h) = t1 {
+                            let _ = h.join();
+                        }
+                        if let Some(h) = t2 {
+                            let _ = h.join();
+                        }
+                        return Err(LauncherError::Message("Установка сервера отменена".to_string()));
+                    }
+                    if let Some(done) = child.try_wait()? {
+                        break done;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                };
                 if let Some(h) = t1 {
                     let _ = h.join();
                 }
@@ -1156,7 +1388,7 @@ pub async fn change_server_core(
     srv.core_version = core_version.filter(|s| !s.trim().is_empty());
     srv.ready = false;
     save_server_config(&srv)?;
-    prepare_server_core(app, server_id).await
+    prepare_server_core(app, server_id, None).await
 }
 
 const DISK_RESERVE_FILE: &str = ".cubex_disk_reserve.img";
@@ -1261,7 +1493,7 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
     }
 
     let srv = if !srv.ready {
-        prepare_server_core(app, server_id).await?
+        prepare_server_core(app, server_id, None).await?
     } else {
         srv
     };
@@ -1301,6 +1533,8 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
     cmd.arg(format!("-Xmx{}M", srv.memory_mb));
     cmd.arg("-Xms1M");
     cmd.arg(format!("-XX:ActiveProcessorCount={}", srv.cpu_threads));
+    cmd.arg("-Dterminal.jline=false");
+    cmd.arg("-Djline.terminal=jline.UnsupportedTerminal");
     for flag in srv.jvm_args.split_whitespace() {
         cmd.arg(flag);
     }
