@@ -496,7 +496,11 @@ p {
 
 .square-actions .btn {
   width: 100%;
-  padding: 8px 0;
+  height: 34px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .more-wrap {

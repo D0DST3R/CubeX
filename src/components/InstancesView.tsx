@@ -5,6 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   Archive,
   Camera,
+  Clock,
   Copy,
   Download,
   FileText,
@@ -609,13 +610,6 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   <span className="square-ver" title={inst.name}>
                     {inst.name}
                   </span>
-                  {(inst.playTimeSeconds ?? 0) >= 60 && (
-                    <span className="running-tag num" style={{ opacity: 0.85 }}>
-                      {(inst.playTimeSeconds ?? 0) >= 3600
-                        ? `${((inst.playTimeSeconds ?? 0) / 3600).toFixed(1)} ${tr("ч", "h")}`
-                        : `${Math.round((inst.playTimeSeconds ?? 0) / 60)} ${tr("м", "m")}`}
-                    </span>
-                  )}
                 </div>
 
                 <div className="square-spacer" />
@@ -627,7 +621,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                       title={tr("Остановить игру", "Stop game")}
                       onClick={() => handleStopInstance(inst)}
                     >
-                      <Square size={15} />
+                      <Square size={16} />
                     </button>
                   ) : (
                     <button
@@ -680,6 +674,19 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
 
                     {openMenuId === inst.id && (
                       <div className="card-menu">
+                        <div className="card-menu-item muted num" style={{ cursor: "default", opacity: 0.85 }}>
+                          <Clock size={14} />
+                          {(() => {
+                            const sec = inst.playTimeSeconds ?? 0;
+                            if (sec < 60) return tr("Наиграно: 0 мин", "Played: 0 min");
+                            const h = Math.floor(sec / 3600);
+                            const m = Math.floor((sec % 3600) / 60);
+                            return h > 0
+                              ? tr(`Наиграно: ${h} ч ${m} мин`, `Played: ${h}h ${m}m`)
+                              : tr(`Наиграно: ${m} мин`, `Played: ${m} min`);
+                          })()}
+                        </div>
+                        <div className="dropdown-sep" />
                         <button
                           type="button"
                           className="card-menu-item"
