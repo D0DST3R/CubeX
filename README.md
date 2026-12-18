@@ -13,6 +13,13 @@ A fast, lightweight Minecraft launcher and local server manager built with Rust,
 - **Automatic Java Management**: Detects installed Java runtimes and downloads the required Eclipse Temurin JRE automatically when needed.
 - **Desktop Integration & Languages**: Discord Rich Presence, system tray controls, Russian and English UI with system language auto-detection, plus built-in GitHub Releases update checking.
 
+## Documentation
+
+- [Instances & Modpacks Guide](docs/INSTANCES.md) - Creating profiles, loaders, `options.txt`, world backups, crash analyzer, and `.mrpack` / CurseForge `.zip` import.
+- [Local Servers Guide](docs/SERVERS.md) - Creating servers, RAM/CPU/disk limits, JVM presets, live console, monitoring, plugins/mods, `server.properties`, and file manager.
+- [Built-in Firewall & Network Guide](docs/FIREWALL.md) - Launcher-level firewall, port rules, IP allow/block rules, LAN address, and playing with friends.
+- [Accounts & Skins Guide](docs/ACCOUNTS.md) - Microsoft and offline accounts, 3D skin/cape viewer, and quick switching.
+
 ## Development
 
 ```bash
