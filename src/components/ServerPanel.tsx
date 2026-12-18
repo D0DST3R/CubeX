@@ -315,6 +315,19 @@ export function ServerPanel({
       (ev) => {
         if (ev.payload.serverId !== server.id) return;
         setRunning(ev.payload.running);
+        if (!ev.payload.running) {
+          setMetrics((prev) => ({
+            ...prev,
+            running: false,
+            pid: null,
+            cpuPercent: 0,
+            ramUsedMb: 0,
+            uptimeSec: 0,
+            onlinePlayers: [],
+          }));
+          setCpuHistory((prev) => [...prev.slice(-29), 0]);
+          setRamHistory((prev) => [...prev.slice(-29), 0]);
+        }
       }
     );
 
@@ -351,6 +364,9 @@ export function ServerPanel({
           if (m.running) {
             setCpuHistory((prev) => [...prev.slice(-29), m.cpuPercent]);
             setRamHistory((prev) => [...prev.slice(-29), m.ramUsedMb]);
+          } else {
+            setCpuHistory((prev) => (prev[prev.length - 1] === 0 ? prev : [...prev.slice(-29), 0]));
+            setRamHistory((prev) => (prev[prev.length - 1] === 0 ? prev : [...prev.slice(-29), 0]));
           }
         })
         .catch(() => {});

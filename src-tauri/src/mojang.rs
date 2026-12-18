@@ -189,8 +189,8 @@ pub fn http_client() -> reqwest::Client {
             reqwest::Client::builder()
                 .user_agent("CubeX-Launcher/0.1.0")
                 .dns_resolver(Arc::new(Ipv4DnsResolver))
-                .connect_timeout(Duration::from_secs(8))
-                .timeout(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(15))
+                .timeout(Duration::from_secs(180))
                 .pool_max_idle_per_host(64)
                 .build()
                 .unwrap_or_default()
@@ -423,23 +423,47 @@ pub async fn download_file(
         fs::create_dir_all(parent)?;
     }
 
-    let resp = client.get(url).send().await?;
-    if !resp.status().is_success() {
-        return Err(LauncherError::Message(format!(
-            "Ошибка загрузки ({}): {}",
-            resp.status(),
-            url
-        )));
+    let mut last_err: Option<LauncherError> = None;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(600 * attempt as u64)).await;
+        }
+        match client.get(url).send().await {
+            Ok(resp) => {
+                if !resp.status().is_success() {
+                    last_err = Some(LauncherError::Message(format!(
+                        "Ошибка загрузки ({}): {}",
+                        resp.status(),
+                        url
+                    )));
+                    continue;
+                }
+                let mut stream = resp.bytes_stream();
+                let mut buf = Vec::new();
+                let mut stream_err = None;
+                while let Some(chunk) = stream.next().await {
+                    match chunk {
+                        Ok(data) => buf.extend_from_slice(&data),
+                        Err(e) => {
+                            stream_err = Some(LauncherError::from(e));
+                            break;
+                        }
+                    }
+                }
+                if let Some(e) = stream_err {
+                    last_err = Some(e);
+                    continue;
+                }
+                fs::write(dest, &buf)?;
+                return Ok(());
+            }
+            Err(e) => {
+                last_err = Some(LauncherError::from(e));
+            }
+        }
     }
 
-    let mut stream = resp.bytes_stream();
-    let mut buf = Vec::new();
-    while let Some(chunk) = stream.next().await {
-        let data = chunk?;
-        buf.extend_from_slice(&data);
-    }
-    fs::write(dest, &buf)?;
-    Ok(())
+    Err(last_err.unwrap_or_else(|| LauncherError::Message(format!("Ошибка загрузки: {url}"))))
 }
 
 fn emit_progress(app: &AppHandle, stage: &str, current: usize, total: usize) {

@@ -144,8 +144,8 @@ pub async fn download_and_run_update(download_url: &str, asset_name: &str) -> Ap
             String::new()
         };
         let script = format!(
-            "$hadDesktop = Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'CubeX.lnk'); Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400; {}; if (-not $hadDesktop) {{ $lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'CubeX.lnk'; if (Test-Path $lnk) {{ Remove-Item $lnk -Force -ErrorAction SilentlyContinue }} }}{}",
-            pid, install_cmd, relaunch_cmd
+            "$userD = [Environment]::GetFolderPath('Desktop'); $pubD = [Environment]::GetFolderPath('CommonDesktopDirectory'); $hadUser = Test-Path (Join-Path $userD 'CubeX.lnk'); $hadPub = Test-Path (Join-Path $pubD 'CubeX.lnk'); Wait-Process -Id {} -Timeout 20 -ErrorAction SilentlyContinue; Stop-Process -Id {} -Force -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; {}; if (-not $hadUser) {{ $lnk = Join-Path $userD 'CubeX.lnk'; if (Test-Path $lnk) {{ Remove-Item $lnk -Force -ErrorAction SilentlyContinue }} }}; if (-not $hadPub) {{ $lnk = Join-Path $pubD 'CubeX.lnk'; if (Test-Path $lnk) {{ Remove-Item $lnk -Force -ErrorAction SilentlyContinue }} }}{}",
+            pid, pid, install_cmd, relaunch_cmd
         );
 
         Command::new("powershell")

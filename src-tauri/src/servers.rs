@@ -144,6 +144,7 @@ pub struct RunningServerHandle {
     pub manual_stop: bool,
     pub online_players: Vec<String>,
     pub _container: Option<crate::container::ServerContainer>,
+    pub ram_reservation: Option<crate::container::RamReservation>,
 }
 
 #[derive(Default)]
@@ -414,6 +415,7 @@ pub fn create_server(req: CreateServerRequest) -> AppResult<ServerConfig> {
     };
 
     save_server_config(&srv)?;
+    sync_disk_reservation(&srv.path, srv.disk_limit_gb);
 
     if is_custom {
         let mut extras = load_extra_server_paths();
@@ -480,6 +482,7 @@ pub fn update_server_resources(
     srv.disk_limit_gb = disk_limit_gb.max(1);
     srv.jvm_args = jvm_args.trim().to_string();
     save_server_config(&srv)?;
+    sync_disk_reservation(&srv.path, srv.disk_limit_gb);
     Ok(srv)
 }
 
@@ -1088,11 +1091,34 @@ pub async fn change_server_core(
     prepare_server_core(app, server_id).await
 }
 
+const DISK_RESERVE_FILE: &str = ".cubex_disk_reserve.img";
+
+fn sync_disk_reservation(server_dir: &Path, disk_limit_gb: u32) {
+    let reserve_path = server_dir.join(DISK_RESERVE_FILE);
+    let used_bytes = dir_size_bytes(server_dir);
+    let limit_bytes = (disk_limit_gb as u64).saturating_mul(1024 * 1024 * 1024);
+    let target_reserve = limit_bytes.saturating_sub(used_bytes);
+    if target_reserve == 0 {
+        let _ = fs::remove_file(&reserve_path);
+        return;
+    }
+    if let Ok(file) = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .open(&reserve_path)
+    {
+        let _ = file.set_len(target_reserve);
+    }
+}
+
 fn dir_size_bytes(path: &Path) -> u64 {
     let mut total = 0u64;
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
             let p = entry.path();
+            if p.file_name().and_then(|n| n.to_str()) == Some(DISK_RESERVE_FILE) {
+                continue;
+            }
             if p.is_dir() {
                 total += dir_size_bytes(&p);
             } else if let Ok(m) = entry.metadata() {
@@ -1194,10 +1220,7 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
     }
 
     cmd.arg(format!("-Xmx{}M", srv.memory_mb));
-    cmd.arg(format!("-Xms{}M", srv.memory_mb));
-    if !srv.jvm_args.contains("AlwaysPreTouch") {
-        cmd.arg("-XX:+AlwaysPreTouch");
-    }
+    cmd.arg("-Xms1M");
     cmd.arg(format!("-XX:ActiveProcessorCount={}", srv.cpu_threads));
     for flag in srv.jvm_args.split_whitespace() {
         cmd.arg(flag);
@@ -1214,6 +1237,7 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
         ));
     }
 
+    let ram_reservation = Some(crate::container::RamReservation::new(srv.memory_mb));
     let mut child = cmd.spawn()?;
     let pid = child.id();
     let container = crate::container::attach_server_container(pid, srv.cpu_threads);
@@ -1243,6 +1267,7 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
                 manual_stop: false,
                 online_players: Vec::new(),
                 _container: container,
+                ram_reservation,
             },
         );
     }
@@ -1468,6 +1493,19 @@ pub fn get_server_metrics(app: &AppHandle, server_id: &str) -> AppResult<ServerM
                 )
             })
             .unwrap_or((0.0, 0));
+
+        {
+            let mgr = app.state::<ServerManagerState>();
+            if let Ok(mut guard) = mgr.0.lock() {
+                if let Some(h) = guard.get_mut(server_id) {
+                    if let Some(res) = h.ram_reservation.as_mut() {
+                        let target_res = srv.memory_mb.saturating_sub(ram_used_mb as u32);
+                        res.set_mb(target_res);
+                    }
+                }
+            };
+        }
+
         let uptime_sec = (Utc::now().timestamp() - started_at).max(0) as u64;
         return Ok(ServerMetrics {
             running,

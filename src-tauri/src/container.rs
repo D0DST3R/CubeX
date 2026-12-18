@@ -158,3 +158,90 @@ pub fn attach_server_container(pid: u32, cpu_threads: u32) -> Option<ServerConta
 pub fn attach_server_container(_pid: u32, _cpu_threads: u32) -> Option<ServerContainer> {
     Some(ServerContainer {})
 }
+
+pub struct RamReservation {
+    #[cfg(target_os = "windows")]
+    ptr: *mut std::ffi::c_void,
+    #[cfg(target_os = "windows")]
+    size_bytes: usize,
+    current_mb: u32,
+}
+
+#[cfg(target_os = "windows")]
+unsafe impl Send for RamReservation {}
+#[cfg(target_os = "windows")]
+unsafe impl Sync for RamReservation {}
+
+impl RamReservation {
+    pub fn new(target_mb: u32) -> Self {
+        let mut res = Self {
+            #[cfg(target_os = "windows")]
+            ptr: std::ptr::null_mut(),
+            #[cfg(target_os = "windows")]
+            size_bytes: 0,
+            current_mb: 0,
+        };
+        res.set_mb(target_mb);
+        res
+    }
+
+    #[cfg(target_os = "windows")]
+    pub fn set_mb(&mut self, target_mb: u32) {
+        use std::ffi::c_void;
+        const MEM_COMMIT: u32 = 0x1000;
+        const MEM_RESERVE: u32 = 0x2000;
+        const MEM_RELEASE: u32 = 0x8000;
+        const PAGE_READWRITE: u32 = 0x04;
+
+        extern "system" {
+            fn VirtualAlloc(
+                lpAddress: *mut c_void,
+                dwSize: usize,
+                flAllocationType: u32,
+                flProtect: u32,
+            ) -> *mut c_void;
+            fn VirtualFree(lpAddress: *mut c_void, dwSize: usize, dwFreeType: u32) -> i32;
+        }
+
+        if target_mb == self.current_mb {
+            return;
+        }
+
+        if !self.ptr.is_null() {
+            unsafe {
+                VirtualFree(self.ptr, 0, MEM_RELEASE);
+            }
+            self.ptr = std::ptr::null_mut();
+            self.size_bytes = 0;
+            self.current_mb = 0;
+        }
+
+        if target_mb == 0 {
+            return;
+        }
+
+        let bytes = (target_mb as usize).saturating_mul(1024 * 1024);
+        let p = unsafe { VirtualAlloc(std::ptr::null_mut(), bytes, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) };
+        if !p.is_null() {
+            let slice = unsafe { std::slice::from_raw_parts_mut(p as *mut u8, bytes) };
+            for i in (0..bytes).step_by(4096) {
+                slice[i] = 1;
+            }
+            self.ptr = p;
+            self.size_bytes = bytes;
+            self.current_mb = target_mb;
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    pub fn set_mb(&mut self, target_mb: u32) {
+        self.current_mb = target_mb;
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for RamReservation {
+    fn drop(&mut self) {
+        self.set_mb(0);
+    }
+}
