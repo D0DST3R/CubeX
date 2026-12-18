@@ -1175,17 +1175,13 @@ export function ServerPanel({
           <div className="settings-section metric-card">
             <div className="metric-head">
               <Terminal size={16} />
-              <span>{tr("GPU и аптайм", "GPU & uptime")}</span>
+              <span>{tr("Аптайм", "Uptime")}</span>
             </div>
             <div className="metric-val num">
               {running ? formatUptime(metrics.uptimeSec) : "00:00:00"}
             </div>
-            <div className="muted small">
-              GPU: {server.gpuMode === "dedicated" ? specs.gpuName : tr("Консольный режим (nogui)", "Console mode (nogui)")}
-            </div>
             <div className="muted small num">
-              {metrics.pid ? `PID: ${metrics.pid}` : tr("Процесс не запущен", "Process not running")} · EULA:{" "}
-              {server.eulaAccepted ? tr("подписано", "accepted") : tr("нет", "no")}
+              {tr(`Игроков онлайн: ${metrics.onlinePlayers.length}`, `Online players: ${metrics.onlinePlayers.length}`)}
             </div>
           </div>
         </div>
