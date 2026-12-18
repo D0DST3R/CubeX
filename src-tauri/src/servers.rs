@@ -178,6 +178,7 @@ struct PurpurBuildsList {
 struct FabricInstallerEntry {
     version: String,
     stable: bool,
+    url: Option<String>,
 }
 
 pub fn servers_root_dir() -> PathBuf {
@@ -925,26 +926,93 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
                 .await?
                 .json()
                 .await?;
-            let inst_ver = installers
+            let inst_entry = installers
                 .iter()
                 .find(|i| i.stable)
                 .or_else(|| installers.first())
-                .map(|i| i.version.clone())
                 .ok_or_else(|| LauncherError::Message("Не найден установщик Fabric".to_string()))?;
+            let inst_ver = inst_entry.version.clone();
 
-            let dl_url = format!(
-                "https://meta.fabricmc.net/v2/versions/loader/{mc}/{loader_ver}/{inst_ver}/server/jar"
-            );
-            let dest = srv.path.join("server.jar");
-            if dest.exists() {
-                let _ = fs::remove_file(&dest);
+            let mut installed_with_cli = false;
+            if let Some(installer_url) = inst_entry.url.as_deref() {
+                let vanilla = ensure_vanilla_meta(&mc).await?;
+                let req_java = vanilla
+                    .java_version
+                    .as_ref()
+                    .map(|j| j.major_version)
+                    .unwrap_or(21);
+                let (java_bin, _) = pick_or_install_java(None, None, req_java).await?;
+
+                let inst_dir = default_data_dir().join("temp");
+                fs::create_dir_all(&inst_dir)?;
+                let inst_jar = inst_dir.join(format!("fabric-installer-{inst_ver}.jar"));
+                if !inst_jar.exists() {
+                    emit_server_log(
+                        app,
+                        server_id,
+                        &format!("[CubeX] Скачивание Fabric Installer {inst_ver}..."),
+                    );
+                    download_file(&client, installer_url, &inst_jar, None).await?;
+                }
+
+                emit_server_log(
+                    app,
+                    server_id,
+                    &format!("[CubeX] Установка Fabric Server {loader_ver} + Minecraft {mc}..."),
+                );
+                let mut cmd = tokio::process::Command::new(&java_bin);
+                cmd.current_dir(&srv.path)
+                    .arg("-jar")
+                    .arg(&inst_jar)
+                    .arg("server")
+                    .arg("-mcversion")
+                    .arg(&mc)
+                    .arg("-loader")
+                    .arg(&loader_ver)
+                    .arg("-downloadMinecraft")
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped());
+                #[cfg(target_os = "windows")]
+                {
+                    cmd.creation_flags(0x08000000);
+                }
+                if let Ok(mut child) = cmd.spawn() {
+                    if let Some(out) = child.stdout.take() {
+                        let ah = app.clone();
+                        let sid = server_id.to_string();
+                        tokio::spawn(async move {
+                            use tokio::io::{AsyncBufReadExt, BufReader};
+                            let mut lines = BufReader::new(out).lines();
+                            while let Ok(Some(line)) = lines.next_line().await {
+                                if !line.trim().is_empty() {
+                                    emit_server_log(&ah, &sid, &line);
+                                }
+                            }
+                        });
+                    }
+                    if let Ok(status) = child.wait().await {
+                        if status.success() && srv.path.join("fabric-server-launch.jar").exists() {
+                            installed_with_cli = true;
+                        }
+                    }
+                }
             }
-            emit_server_log(
-                app,
-                server_id,
-                &format!("[CubeX] Скачивание Fabric Server {loader_ver}..."),
-            );
-            download_file(&client, &dl_url, &dest, None).await?;
+
+            if !installed_with_cli {
+                let dl_url = format!(
+                    "https://meta.fabricmc.net/v2/versions/loader/{mc}/{loader_ver}/{inst_ver}/server/jar"
+                );
+                let dest = srv.path.join("server.jar");
+                if dest.exists() {
+                    let _ = fs::remove_file(&dest);
+                }
+                emit_server_log(
+                    app,
+                    server_id,
+                    &format!("[CubeX] Скачивание Fabric Server {loader_ver}..."),
+                );
+                download_file(&client, &dl_url, &dest, None).await?;
+            }
             srv.core_version = Some(loader_ver);
             fs::create_dir_all(srv.path.join("mods"))?;
         }
@@ -1148,14 +1216,25 @@ fn find_win_args_file(dir: &Path) -> Option<PathBuf> {
 }
 
 pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
+    let srv = get_server(server_id)?;
     {
         let mgr = app.state::<ServerManagerState>();
-        if mgr.0.lock().unwrap().contains_key(server_id) {
+        let guard = mgr.0.lock().unwrap();
+        if guard.contains_key(server_id) {
             return Err(LauncherError::Message("Сервер уже запущен".to_string()));
+        }
+        for other_id in guard.keys() {
+            if let Ok(other) = get_server(other_id) {
+                if other.port == srv.port {
+                    return Err(LauncherError::Message(format!(
+                        "Порт {} уже занят сервером «{}». Измените порт в server.properties.",
+                        srv.port, other.name
+                    )));
+                }
+            }
         }
     }
 
-    let srv = get_server(server_id)?;
     if !srv.eula_accepted {
         return Err(LauncherError::Message(
             "Подпишите лицензионное соглашение EULA перед запуском сервера".to_string(),
@@ -1226,8 +1305,11 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
         cmd.arg(flag);
     }
 
+    let fabric_launch = srv.path.join("fabric-server-launch.jar");
     let server_jar = srv.path.join("server.jar");
-    if server_jar.exists() {
+    if srv.core == ServerCore::Fabric && fabric_launch.exists() {
+        cmd.arg("-jar").arg(&fabric_launch).arg("nogui");
+    } else if server_jar.exists() {
         cmd.arg("-jar").arg(&server_jar).arg("nogui");
     } else if let Some(args_file) = find_win_args_file(&srv.path) {
         cmd.arg(format!("@{}", args_file.to_string_lossy())).arg("nogui");
@@ -1438,19 +1520,10 @@ pub fn stop_server(app: &AppHandle, server_id: &str, force: bool) -> AppResult<(
 }
 
 pub fn get_server_logs(app: &AppHandle, server_id: &str) -> AppResult<Vec<String>> {
-    {
-        let mgr = app.state::<ServerManagerState>();
-        let guard = mgr.0.lock().unwrap();
-        if let Some(h) = guard.get(server_id) {
-            return Ok(h.logs.clone());
-        }
-    }
-    let srv = get_server(server_id)?;
-    let log_file = srv.path.join("logs").join("latest.log");
-    if log_file.exists() {
-        let raw = fs::read_to_string(log_file)?;
-        let lines: Vec<String> = raw.lines().rev().take(300).map(|s| s.to_string()).collect();
-        return Ok(lines.into_iter().rev().collect());
+    let mgr = app.state::<ServerManagerState>();
+    let guard = mgr.0.lock().unwrap();
+    if let Some(h) = guard.get(server_id) {
+        return Ok(h.logs.clone());
     }
     Ok(Vec::new())
 }

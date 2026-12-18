@@ -4,6 +4,24 @@
 
 A fast, lightweight Minecraft launcher and local server manager built with Rust, Tauri, and React.
 
+## Screenshots
+
+| Instances | Discover (Modrinth & CurseForge) |
+| --- | --- |
+| ![Instances](docs/screenshots/instances.png) | ![Discover](docs/screenshots/discover.png) |
+
+| Local Servers | Server Console & Autocomplete |
+| --- | --- |
+| ![Servers](docs/screenshots/servers.jpg) | ![Server Console](docs/screenshots/server-console.jpg) |
+
+| Server Monitoring | Settings (`options.txt`) |
+| --- | --- |
+| ![Server Monitoring](docs/screenshots/server-monitoring.png) | ![Settings](docs/screenshots/settings.jpg) |
+
+| Accounts & 3D Skin Preview |
+| --- |
+| ![Accounts](docs/screenshots/accounts.png) |
+
 ## Features
 
 - **Instances**: Create isolated modpacks with Vanilla, Fabric, Quilt, Forge, or NeoForge, custom covers, world backups, playtime tracking, file integrity verification, crash log analyzer, and `.mrpack` / CurseForge `.zip` import and export.
