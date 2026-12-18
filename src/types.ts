@@ -188,6 +188,7 @@ export interface ServerConfig {
   cpuThreads: number;
   gpuMode: string;
   diskLimitGb: number;
+  jvmArgs?: string;
   eulaAccepted: boolean;
   port: number;
   createdAt: string;

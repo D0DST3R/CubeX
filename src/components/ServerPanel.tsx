@@ -143,6 +143,11 @@ function classifyLogLine(rawLine: string): string {
   return "log-info";
 }
 
+const DEFAULT_JVM = "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200";
+const AIKAR_JVM =
+  "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=30 -XX:G1MaxNewSizePercent=40 -XX:G1HeapRegionSize=8M -XX:G1ReservePercent=20 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1";
+const MINIMAL_JVM = "-XX:+UseG1GC";
+
 const CORES: { id: ServerCore; label: string }[] = [
   { id: "paper", label: "Paper" },
   { id: "purpur", label: "Purpur" },
@@ -216,6 +221,18 @@ export function ServerPanel({
   const [updatingSrvContent, setUpdatingSrvContent] = useState(false);
   const [joinInstances, setJoinInstances] = useState<Instance[]>([]);
   const [joinInstId, setJoinInstId] = useState<string>("");
+  const [resMemoryMb, setResMemoryMb] = useState<number>(server.memoryMb);
+  const [resCpuThreads, setResCpuThreads] = useState<number>(server.cpuThreads);
+  const [resDiskLimitGb, setResDiskLimitGb] = useState<number>(server.diskLimitGb);
+  const [resJvmArgs, setResJvmArgs] = useState<string>(server.jvmArgs ?? DEFAULT_JVM);
+  const [savingResources, setSavingResources] = useState(false);
+
+  useEffect(() => {
+    setResMemoryMb(server.memoryMb);
+    setResCpuThreads(server.cpuThreads);
+    setResDiskLimitGb(server.diskLimitGb);
+    setResJvmArgs(server.jvmArgs ?? DEFAULT_JVM);
+  }, [server.id, server.memoryMb, server.cpuThreads, server.diskLimitGb, server.jvmArgs]);
 
   const isDraggingServerFile = useFileDrop(
     tab === "files" || tab === "content",
@@ -1252,6 +1269,141 @@ export function ServerPanel({
                 <Download size={15} />
                 {switchingCore ? tr("Установка ядра...", "Installing core...") : tr("Установить / сменить ядро", "Install / switch core")}
               </button>
+            </div>
+          </div>
+
+          <div className="settings-section">
+            <div className="view-header">
+              <div className="group-title">{tr("Ресурсы, JVM и контейнер", "Resources, JVM & container")}</div>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={savingResources}
+                onClick={async () => {
+                  setSavingResources(true);
+                  try {
+                    const updated = await api.serverUpdateResources(
+                      server.id,
+                      resMemoryMb,
+                      resCpuThreads,
+                      resDiskLimitGb,
+                      resJvmArgs
+                    );
+                    onServerUpdated(updated);
+                    onNotify(tr("Ресурсы сервера сохранены", "Server resources saved"));
+                  } catch (e) {
+                    onNotify(String(e), true);
+                  } finally {
+                    setSavingResources(false);
+                  }
+                }}
+              >
+                <Save size={15} />
+                {savingResources ? tr("Сохранение...", "Saving...") : tr("Сохранить ресурсы", "Save resources")}
+              </button>
+            </div>
+
+            {(() => {
+              const totalRamGb = Math.max(2, Math.floor((specs.totalRamMb / 1024) * 2) / 2);
+              const memGb = Math.max(1, Math.min(totalRamGb, Math.round((resMemoryMb / 1024) * 2) / 2));
+              const maxDiskGb = Math.max(5, Math.min(2000, specs.freeDiskGb));
+              return (
+                <>
+                  <div className="setting-row">
+                    <div className="setting-meta">
+                      <div className="setting-label">{tr("ОЗУ (RAM)", "RAM")}</div>
+                      <div className="setting-hint num">{tr(`На ПК: ${totalRamGb} ГБ`, `System: ${totalRamGb} GB`)}</div>
+                    </div>
+                    <div className="setting-control range-control">
+                      <input
+                        type="range"
+                        className="styled-range"
+                        min={1}
+                        max={totalRamGb}
+                        step={0.5}
+                        value={memGb}
+                        onChange={(e) => setResMemoryMb(Math.round(Number(e.target.value) * 1024))}
+                      />
+                      <span className="value-badge num">{memGb} {tr("ГБ", "GB")}</span>
+                    </div>
+                  </div>
+
+                  <div className="setting-row">
+                    <div className="setting-meta">
+                      <div className="setting-label">{tr("Процессор (CPU в контейнере)", "Processor (Container CPU)")}</div>
+                      <div className="setting-hint num">{tr(`Потоков на ПК: ${specs.cpuThreads}`, `System threads: ${specs.cpuThreads}`)}</div>
+                    </div>
+                    <div className="setting-control range-control">
+                      <input
+                        type="range"
+                        className="styled-range"
+                        min={1}
+                        max={specs.cpuThreads}
+                        step={1}
+                        value={Math.min(resCpuThreads, specs.cpuThreads)}
+                        onChange={(e) => setResCpuThreads(Number(e.target.value))}
+                      />
+                      <span className="value-badge num">{Math.min(resCpuThreads, specs.cpuThreads)} {tr("пот.", "thr.")}</span>
+                    </div>
+                  </div>
+
+                  <div className="setting-row">
+                    <div className="setting-meta">
+                      <div className="setting-label">{tr("Место на диске", "Disk quota")}</div>
+                      <div className="setting-hint num">{tr(`Свободно: ${specs.freeDiskGb} ГБ`, `Free: ${specs.freeDiskGb} GB`)}</div>
+                    </div>
+                    <div className="setting-control range-control">
+                      <input
+                        type="range"
+                        className="styled-range"
+                        min={5}
+                        max={maxDiskGb}
+                        step={5}
+                        value={Math.min(resDiskLimitGb, maxDiskGb)}
+                        onChange={(e) => setResDiskLimitGb(Number(e.target.value))}
+                      />
+                      <span className="value-badge num">{Math.min(resDiskLimitGb, maxDiskGb)} {tr("ГБ", "GB")}</span>
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
+
+            <div className="field" style={{ marginTop: 10 }}>
+              <label>{tr("Шаблон JVM-аргументов", "JVM arguments preset")}</label>
+              <div className="loader-chips">
+                <button
+                  type="button"
+                  className={`loader-chip ${resJvmArgs.trim() === DEFAULT_JVM ? "active" : ""}`}
+                  onClick={() => setResJvmArgs(DEFAULT_JVM)}
+                >
+                  {tr("Стандартные (G1GC)", "Standard (G1GC)")}
+                </button>
+                <button
+                  type="button"
+                  className={`loader-chip ${resJvmArgs.trim() === AIKAR_JVM ? "active" : ""}`}
+                  onClick={() => setResJvmArgs(AIKAR_JVM)}
+                >
+                  {tr("Aikar's Flags (Paper/Purpur)", "Aikar's Flags (Paper/Purpur)")}
+                </button>
+                <button
+                  type="button"
+                  className={`loader-chip ${resJvmArgs.trim() === MINIMAL_JVM ? "active" : ""}`}
+                  onClick={() => setResJvmArgs(MINIMAL_JVM)}
+                >
+                  {tr("Минимальные", "Minimal")}
+                </button>
+              </div>
+            </div>
+
+            <div className="field" style={{ marginTop: 8 }}>
+              <label>{tr("JVM-аргументы сервера (можно изменить вручную)", "Server JVM arguments (editable)")}</label>
+              <input
+                type="text"
+                className="mono"
+                value={resJvmArgs}
+                onChange={(e) => setResJvmArgs(e.target.value)}
+              />
             </div>
           </div>
 

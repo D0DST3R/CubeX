@@ -1,5 +1,7 @@
 # CubeX
 
+> By players, for players. (От игроков и к игрокам.)
+
 A fast, lightweight Minecraft launcher and local server manager built with Rust, Tauri, and React.
 
 ## Features

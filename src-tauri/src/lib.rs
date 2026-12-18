@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod container;
 mod error;
 mod instances;
 mod java;
@@ -61,7 +62,8 @@ use servers::{
     install_server_content, list_server_backups, list_server_content, list_servers,
     prepare_server_core, remove_server_content, restore_server_backup, save_server_properties,
     search_server_content, send_server_command, sign_server_eula, start_server, stop_server,
-    update_server_automation, update_server_content, update_server_cover, CreateServerRequest,
+    update_server_automation, update_server_content, update_server_cover, update_server_resources,
+    CreateServerRequest,
     ServerBackupEntry, ServerConfig, ServerContentFile, ServerCore, ServerManagerState,
     ServerMetrics, SystemSpecs,
 };
@@ -777,6 +779,17 @@ fn open_inst_screenshots_folder(id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
+fn server_update_resources(
+    id: String,
+    memory_mb: u32,
+    cpu_threads: u32,
+    disk_limit_gb: u32,
+    jvm_args: String,
+) -> AppResult<ServerConfig> {
+    update_server_resources(&id, memory_mb, cpu_threads, disk_limit_gb, jvm_args)
+}
+
+#[tauri::command]
 fn server_update_automation(
     id: String,
     auto_restart_on_crash: bool,
@@ -989,6 +1002,7 @@ pub fn run() {
             server_install_content,
             server_list_content,
             server_delete_content,
+            server_update_resources,
             server_update_automation,
             server_create_backup,
             server_list_backups,

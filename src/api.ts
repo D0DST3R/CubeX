@@ -323,6 +323,20 @@ export const api = {
     contentKind: string | null = null
   ) =>
     invoke<void>("server_delete_content", { id, filename, contentKind }),
+  serverUpdateResources: (
+    id: string,
+    memoryMb: number,
+    cpuThreads: number,
+    diskLimitGb: number,
+    jvmArgs: string
+  ) =>
+    invoke<ServerConfig>("server_update_resources", {
+      id,
+      memoryMb,
+      cpuThreads,
+      diskLimitGb,
+      jvmArgs,
+    }),
   serverUpdateAutomation: (
     id: string,
     autoRestartOnCrash: boolean,

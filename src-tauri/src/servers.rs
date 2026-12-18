@@ -32,6 +32,13 @@ pub enum ServerCore {
     NeoForge,
 }
 
+pub const DEFAULT_SERVER_JVM_ARGS: &str =
+    "-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200";
+
+fn default_server_jvm_args() -> String {
+    DEFAULT_SERVER_JVM_ARGS.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerConfig {
@@ -45,6 +52,8 @@ pub struct ServerConfig {
     pub cpu_threads: u32,
     pub gpu_mode: String,
     pub disk_limit_gb: u32,
+    #[serde(default = "default_server_jvm_args")]
+    pub jvm_args: String,
     pub eula_accepted: bool,
     pub port: u16,
     pub created_at: DateTime<Utc>,
@@ -134,6 +143,7 @@ pub struct RunningServerHandle {
     pub logs: Vec<String>,
     pub manual_stop: bool,
     pub online_players: Vec<String>,
+    pub _container: Option<crate::container::ServerContainer>,
 }
 
 #[derive(Default)]
@@ -389,6 +399,7 @@ pub fn create_server(req: CreateServerRequest) -> AppResult<ServerConfig> {
         cpu_threads: req.cpu_threads.max(1),
         gpu_mode: req.gpu_mode,
         disk_limit_gb: req.disk_limit_gb.max(1),
+        jvm_args: DEFAULT_SERVER_JVM_ARGS.to_string(),
         eula_accepted: req.eula_accepted,
         port: req.port,
         created_at: Utc::now(),
@@ -452,6 +463,22 @@ pub fn sign_server_eula(id: &str) -> AppResult<ServerConfig> {
 pub fn update_server_cover(id: &str, cover: Option<String>) -> AppResult<ServerConfig> {
     let mut srv = get_server(id)?;
     srv.cover = cover.filter(|c| !c.trim().is_empty());
+    save_server_config(&srv)?;
+    Ok(srv)
+}
+
+pub fn update_server_resources(
+    id: &str,
+    memory_mb: u32,
+    cpu_threads: u32,
+    disk_limit_gb: u32,
+    jvm_args: String,
+) -> AppResult<ServerConfig> {
+    let mut srv = get_server(id)?;
+    srv.memory_mb = memory_mb.max(512);
+    srv.cpu_threads = cpu_threads.max(1);
+    srv.disk_limit_gb = disk_limit_gb.max(1);
+    srv.jvm_args = jvm_args.trim().to_string();
     save_server_config(&srv)?;
     Ok(srv)
 }
@@ -1132,11 +1159,23 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
         .unwrap_or(8);
     let (java_bin, _) = pick_or_install_java(None, None, req_java).await?;
 
+    let container_tmp = srv.path.join(".container_tmp");
+    let _ = fs::create_dir_all(&container_tmp);
+
     let mut cmd = Command::new(&java_bin);
     cmd.current_dir(&srv.path)
+        .env_clear()
+        .env("TEMP", &container_tmp)
+        .env("TMP", &container_tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    for var_key in ["SystemRoot", "WINDIR", "PATH", "PATHEXT", "COMSPEC"] {
+        if let Ok(val) = std::env::var(var_key) {
+            cmd.env(var_key, val);
+        }
+    }
 
     #[cfg(target_os = "windows")]
     {
@@ -1147,6 +1186,9 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
     cmd.arg(format!("-Xmx{}M", srv.memory_mb));
     cmd.arg(format!("-Xms{}M", (srv.memory_mb / 2).max(512)));
     cmd.arg(format!("-XX:ActiveProcessorCount={}", srv.cpu_threads));
+    for flag in srv.jvm_args.split_whitespace() {
+        cmd.arg(flag);
+    }
 
     let server_jar = srv.path.join("server.jar");
     if server_jar.exists() {
@@ -1161,6 +1203,8 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
 
     let mut child = cmd.spawn()?;
     let pid = child.id();
+    let container = crate::container::attach_server_container(pid, srv.cpu_threads);
+    let container_active = container.is_some();
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -1176,11 +1220,16 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
                 child: Arc::clone(&child_arc),
                 started_at: Utc::now().timestamp(),
                 logs: vec![format!(
-                    "[CubeX] Запуск сервера «{}» (порт {}, ОЗУ {} МБ, CPU {} потоков)",
-                    srv.name, srv.port, srv.memory_mb, srv.cpu_threads
+                    "[CubeX] Запуск сервера «{}» (порт {}, ОЗУ {} МБ, CPU {} потоков, контейнер: {})",
+                    srv.name,
+                    srv.port,
+                    srv.memory_mb,
+                    srv.cpu_threads,
+                    if container_active { "изолирован" } else { "стандартный" }
                 )],
                 manual_stop: false,
                 online_players: Vec::new(),
+                _container: container,
             },
         );
     }
