@@ -41,6 +41,9 @@ pub fn list_dir_entries(root: &Path, rel: &str) -> AppResult<Vec<ServerFileEntry
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".cubex_disk_reserve.img" || name == ".container_tmp" {
+            continue;
+        }
         let is_dir = path.is_dir();
         let size_bytes = if is_dir {
             0

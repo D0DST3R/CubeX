@@ -368,6 +368,25 @@ pub async fn fetch_loader_versions(
     Ok(result)
 }
 
+pub fn read_lossy_lines<R: std::io::Read, F: FnMut(&str)>(reader: R, mut on_line: F) {
+    let mut br = BufReader::new(reader);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        match br.read_until(b'\n', &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {
+                while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                    buf.pop();
+                }
+                let line = String::from_utf8_lossy(&buf);
+                on_line(&line);
+            }
+            Err(_) => break,
+        }
+    }
+}
+
 pub fn rule_allows_current_os(rules: &Option<Vec<OsRule>>) -> bool {
     let Some(rules) = rules else {
         return true;
@@ -637,22 +656,22 @@ pub async fn ensure_loader_meta(
                 let a1 = app_clone.clone();
                 let t1 = stdout.map(|out| {
                     std::thread::spawn(move || {
-                        for line in BufReader::new(out).lines().map_while(Result::ok) {
+                        read_lossy_lines(out, |line| {
                             if let Some(ref a) = a1 {
-                                emit_log(a, &line);
+                                emit_log(a, line);
                             }
-                        }
+                        });
                     })
                 });
 
                 let a2 = app_clone.clone();
                 let t2 = stderr.map(|err| {
                     std::thread::spawn(move || {
-                        for line in BufReader::new(err).lines().map_while(Result::ok) {
+                        read_lossy_lines(err, |line| {
                             if let Some(ref a) = a2 {
-                                emit_log(a, &line);
+                                emit_log(a, line);
                             }
-                        }
+                        });
                     })
                 });
 

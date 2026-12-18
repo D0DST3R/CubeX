@@ -2,7 +2,7 @@ use chrono::Utc;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use crate::instances::{get_instance, save_instance};
 use crate::java::detect_java_installations;
 use crate::mojang::{
     download_version_resources, ensure_loader_meta, ensure_vanilla_meta, maven_coord_to_path,
-    rule_allows_current_os, VersionMeta,
+    read_lossy_lines, rule_allows_current_os, VersionMeta,
 };
 
 #[derive(Default)]
@@ -507,8 +507,7 @@ pub async fn launch_instance(
         let ah = app.clone();
         let iid = instance_id.to_string();
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
+            read_lossy_lines(stdout, |line| {
                 if let Ok(mut f) = lf.lock() {
                     let _ = writeln!(f, "{line}");
                 }
@@ -516,10 +515,10 @@ pub async fn launch_instance(
                     "instance-log",
                     InstanceLogEvent {
                         instance_id: iid.clone(),
-                        line,
+                        line: line.to_string(),
                     },
                 );
-            }
+            });
         });
     }
 
@@ -528,8 +527,7 @@ pub async fn launch_instance(
         let ah = app.clone();
         let iid = instance_id.to_string();
         std::thread::spawn(move || {
-            let reader = BufReader::new(stderr);
-            for line in reader.lines().map_while(Result::ok) {
+            read_lossy_lines(stderr, |line| {
                 let formatted = format!("[STDERR] {line}");
                 if let Ok(mut f) = lf.lock() {
                     let _ = writeln!(f, "{formatted}");
@@ -541,7 +539,7 @@ pub async fn launch_instance(
                         line: formatted,
                     },
                 );
-            }
+            });
         });
     }
 

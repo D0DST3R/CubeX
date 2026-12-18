@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -16,7 +16,7 @@ use crate::instances::ModLoader;
 use crate::launch::pick_or_install_java;
 use crate::mojang::{
     download_file, ensure_vanilla_meta, fetch_loader_versions, http_client, is_safe_segment,
-    LoaderVersionEntry,
+    maven_coord_to_path, read_lossy_lines, LoaderVersionEntry,
 };
 use crate::modrinth::{search_modrinth, ModrinthSearchResult};
 use crate::server_props::ServerProperties;
@@ -1134,6 +1134,9 @@ pub async fn prepare_server_core(
                     .await?;
                 }
 
+                let _ = fs::remove_file(srv.path.join("fabric-server-launch.jar"));
+                let _ = fs::remove_file(srv.path.join("server.jar"));
+
                 emit_server_log(
                     app,
                     server_id,
@@ -1141,6 +1144,8 @@ pub async fn prepare_server_core(
                 );
                 let mut cmd = tokio::process::Command::new(&java_bin);
                 cmd.current_dir(&srv.path)
+                    .arg("-Djava.net.preferIPv4Stack=true")
+                    .arg("-Dfile.encoding=UTF-8")
                     .arg("-jar")
                     .arg(&inst_jar)
                     .arg("server")
@@ -1156,19 +1161,55 @@ pub async fn prepare_server_core(
                     cmd.creation_flags(0x08000000);
                 }
                 if let Ok(mut child) = cmd.spawn() {
-                    if let Some(out) = child.stdout.take() {
+                    let spawn_lossy = |pipe: Option<tokio::process::ChildStdout>, ah: AppHandle, sid: String| {
+                        pipe.map(|out| {
+                            tokio::spawn(async move {
+                                use tokio::io::{AsyncBufReadExt, BufReader};
+                                let mut br = BufReader::new(out);
+                                let mut buf = Vec::new();
+                                loop {
+                                    buf.clear();
+                                    match br.read_until(b'\n', &mut buf).await {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(_) => {
+                                            while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                                                buf.pop();
+                                            }
+                                            let line = String::from_utf8_lossy(&buf);
+                                            if !line.trim().is_empty() {
+                                                emit_server_log(&ah, &sid, &line);
+                                            }
+                                        }
+                                    }
+                                }
+                            })
+                        })
+                    };
+                    let t_out = spawn_lossy(child.stdout.take(), app.clone(), server_id.to_string());
+                    let t_err = child.stderr.take().map(|err| {
                         let ah = app.clone();
                         let sid = server_id.to_string();
                         tokio::spawn(async move {
                             use tokio::io::{AsyncBufReadExt, BufReader};
-                            let mut lines = BufReader::new(out).lines();
-                            while let Ok(Some(line)) = lines.next_line().await {
-                                if !line.trim().is_empty() {
-                                    emit_server_log(&ah, &sid, &line);
+                            let mut br = BufReader::new(err);
+                            let mut buf = Vec::new();
+                            loop {
+                                buf.clear();
+                                match br.read_until(b'\n', &mut buf).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => {
+                                        while matches!(buf.last(), Some(b'\n' | b'\r')) {
+                                            buf.pop();
+                                        }
+                                        let line = String::from_utf8_lossy(&buf);
+                                        if !line.trim().is_empty() {
+                                            emit_server_log(&ah, &sid, &line);
+                                        }
+                                    }
                                 }
                             }
-                        });
-                    }
+                        })
+                    });
                     let wait_res = tokio::select! {
                         st = child.wait() => Some(st),
                         _ = async {
@@ -1186,11 +1227,20 @@ pub async fn prepare_server_core(
                             None
                         }
                     };
+                    if let Some(t) = t_out {
+                        let _ = t.await;
+                    }
+                    if let Some(t) = t_err {
+                        let _ = t.await;
+                    }
                     if wait_res.is_none() {
                         return Err(LauncherError::Message("Установка сервера отменена".to_string()));
                     }
                     if let Some(Ok(status)) = wait_res {
-                        if status.success() && srv.path.join("fabric-server-launch.jar").exists() {
+                        if status.success()
+                            && srv.path.join("fabric-server-launch.jar").exists()
+                            && srv.path.join("server.jar").exists()
+                        {
                             installed_with_cli = true;
                         }
                     }
@@ -1205,12 +1255,22 @@ pub async fn prepare_server_core(
                 if dest.exists() {
                     let _ = fs::remove_file(&dest);
                 }
+                let _ = fs::remove_file(srv.path.join("fabric-server-launch.jar"));
                 emit_server_log(
                     app,
                     server_id,
                     &format!("[CubeX] Скачивание Fabric Server {loader_ver}..."),
                 );
-                download_file(&client, &dl_url, &dest, None).await?;
+                download_server_file(
+                    app,
+                    server_id,
+                    &client,
+                    &dl_url,
+                    &dest,
+                    &format!("Fabric Server {loader_ver}"),
+                    cancel_flag.as_ref(),
+                )
+                .await?;
             }
             srv.core_version = Some(loader_ver);
             fs::create_dir_all(srv.path.join("mods"))?;
@@ -1249,7 +1309,7 @@ pub async fn prepare_server_core(
 
             let installer_jar = srv.path.join("installer.jar");
             emit_server_log(app, server_id, "[CubeX] Скачивание установщика сервера...");
-            download_server_file(
+            let dl_res = download_server_file(
                 app,
                 server_id,
                 &client,
@@ -1258,7 +1318,27 @@ pub async fn prepare_server_core(
                 "Установщик ядра",
                 cancel_flag.as_ref(),
             )
-            .await?;
+            .await;
+            if let Err(e) = dl_res {
+                if srv.core == ServerCore::Forge && !is_cancelled() {
+                    let legacy_url = format!(
+                        "https://maven.minecraftforge.net/net/minecraftforge/forge/{mc}-{lv}-{mc}/forge-{mc}-{lv}-{mc}-installer.jar"
+                    );
+                    download_server_file(
+                        app,
+                        server_id,
+                        &client,
+                        &legacy_url,
+                        &installer_jar,
+                        "Установщик ядра",
+                        cancel_flag.as_ref(),
+                    )
+                    .await
+                    .map_err(|_| e)?;
+                } else {
+                    return Err(e);
+                }
+            }
 
             let vanilla = ensure_vanilla_meta(&mc).await?;
             let req_java = vanilla
@@ -1272,83 +1352,181 @@ pub async fn prepare_server_core(
                 return Err(LauncherError::Message("Установка сервера отменена".to_string()));
             }
 
-            emit_server_log(app, server_id, "[CubeX] Установка серверных библиотек...");
-            let mut cmd = Command::new(&java_bin);
-            cmd.current_dir(&srv.path)
-                .arg("-jar")
-                .arg(&installer_jar)
-                .arg("--installServer")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
+            let run_installer = |attempt_label: &str| {
+                let java_bin = java_bin.clone();
+                let srv_path = srv.path.clone();
+                let installer_jar = installer_jar.clone();
+                let app_c = app.clone();
+                let sid = server_id.to_string();
+                let cflag_blk = cancel_flag.clone();
+                let label = attempt_label.to_string();
+                async move {
+                    emit_server_log(&app_c, &sid, &label);
+                    let mut cmd = Command::new(&java_bin);
+                    cmd.current_dir(&srv_path)
+                        .arg("-Djava.net.preferIPv4Stack=true")
+                        .arg("-Dfile.encoding=UTF-8")
+                        .arg("-jar")
+                        .arg(&installer_jar)
+                        .arg("--installServer")
+                        .stdout(Stdio::piped())
+                        .stderr(Stdio::piped());
 
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x08000000);
+                    #[cfg(target_os = "windows")]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        cmd.creation_flags(0x08000000);
+                    }
+
+                    tokio::task::spawn_blocking(
+                        move || -> AppResult<(std::process::ExitStatus, Vec<String>)> {
+                            let mut child = cmd.spawn()?;
+                            let stdout = child.stdout.take();
+                            let stderr = child.stderr.take();
+                            let lines_buf: Arc<Mutex<Vec<String>>> =
+                                Arc::new(Mutex::new(Vec::new()));
+                            let a1 = app_c.clone();
+                            let s1 = sid.clone();
+                            let lb1 = Arc::clone(&lines_buf);
+                            let t1 = stdout.map(|o| {
+                                std::thread::spawn(move || {
+                                    read_lossy_lines(o, |line| {
+                                        emit_server_log(&a1, &s1, line);
+                                        if let Ok(mut b) = lb1.lock() {
+                                            b.push(line.to_string());
+                                        }
+                                    });
+                                })
+                            });
+                            let a2 = app_c.clone();
+                            let s2 = sid.clone();
+                            let lb2 = Arc::clone(&lines_buf);
+                            let t2 = stderr.map(|e| {
+                                std::thread::spawn(move || {
+                                    read_lossy_lines(e, |line| {
+                                        emit_server_log(&a2, &s2, line);
+                                        if let Ok(mut b) = lb2.lock() {
+                                            b.push(line.to_string());
+                                        }
+                                    });
+                                })
+                            });
+                            let st = loop {
+                                if cflag_blk
+                                    .as_ref()
+                                    .map(|f| f.load(Ordering::Relaxed))
+                                    .unwrap_or(false)
+                                {
+                                    let _ = child.kill();
+                                    let _ = child.wait();
+                                    if let Some(h) = t1 {
+                                        let _ = h.join();
+                                    }
+                                    if let Some(h) = t2 {
+                                        let _ = h.join();
+                                    }
+                                    return Err(LauncherError::Message(
+                                        "Установка сервера отменена".to_string(),
+                                    ));
+                                }
+                                if let Some(done) = child.try_wait()? {
+                                    break done;
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                            };
+                            if let Some(h) = t1 {
+                                let _ = h.join();
+                            }
+                            if let Some(h) = t2 {
+                                let _ = h.join();
+                            }
+                            let captured = lines_buf.lock().unwrap().clone();
+                            Ok((st, captured))
+                        },
+                    )
+                    .await
+                    .map_err(|e| LauncherError::Message(e.to_string()))?
+                }
+            };
+
+            let (mut status, mut captured_lines) =
+                run_installer("[CubeX] Установка серверных библиотек...").await?;
+
+            if !status.success() && !is_cancelled() {
+                let mut missing_coords: Vec<String> = Vec::new();
+                for line in &captured_lines {
+                    let t = line.trim();
+                    let colons = t.chars().filter(|&c| c == ':').count();
+                    if (colons == 2 || colons == 3)
+                        && !t.contains(' ')
+                        && !t.contains('/')
+                        && !t.contains('\\')
+                        && t.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "._-:@".contains(c))
+                    {
+                        let clean = t.split('@').next().unwrap_or(t).to_string();
+                        if !missing_coords.contains(&clean) {
+                            missing_coords.push(clean);
+                        }
+                    }
+                }
+                if !missing_coords.is_empty() {
+                    emit_server_log(
+                        app,
+                        server_id,
+                        &format!(
+                            "[CubeX] Докачка {} недостающих библиотек по HTTPS...",
+                            missing_coords.len()
+                        ),
+                    );
+                    let mut recovered = 0usize;
+                    for coord in &missing_coords {
+                        if is_cancelled() {
+                            break;
+                        }
+                        if let Some(rel) = maven_coord_to_path(coord) {
+                            let lib_dest = srv.path.join("libraries").join(&rel);
+                            let mirrors = [
+                                format!("https://repo1.maven.org/maven2/{rel}"),
+                                format!("https://libraries.minecraft.net/{rel}"),
+                                format!("https://maven.minecraftforge.net/{rel}"),
+                            ];
+                            for m_url in mirrors {
+                                if download_file(&client, &m_url, &lib_dest, None).await.is_ok() {
+                                    recovered += 1;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if recovered > 0 && !is_cancelled() {
+                        let (st2, lines2) = run_installer(
+                            "[CubeX] Повторный запуск установщика после докачки библиотек...",
+                        )
+                        .await?;
+                        status = st2;
+                        captured_lines = lines2;
+                    }
+                }
             }
 
-            let app_c = app.clone();
-            let sid = server_id.to_string();
-            let cflag_blk = cancel_flag.clone();
-            let status = tokio::task::spawn_blocking(move || -> AppResult<std::process::ExitStatus> {
-                let mut child = cmd.spawn()?;
-                let stdout = child.stdout.take();
-                let stderr = child.stderr.take();
-                let a1 = app_c.clone();
-                let s1 = sid.clone();
-                let t1 = stdout.map(|o| {
-                    std::thread::spawn(move || {
-                        for line in BufReader::new(o).lines().map_while(Result::ok) {
-                            emit_server_log(&a1, &s1, &line);
-                        }
-                    })
-                });
-                let a2 = app_c.clone();
-                let s2 = sid.clone();
-                let t2 = stderr.map(|e| {
-                    std::thread::spawn(move || {
-                        for line in BufReader::new(e).lines().map_while(Result::ok) {
-                            emit_server_log(&a2, &s2, &line);
-                        }
-                    })
-                });
-                let st = loop {
-                    if cflag_blk
-                        .as_ref()
-                        .map(|f| f.load(Ordering::Relaxed))
-                        .unwrap_or(false)
-                    {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                        if let Some(h) = t1 {
-                            let _ = h.join();
-                        }
-                        if let Some(h) = t2 {
-                            let _ = h.join();
-                        }
-                        return Err(LauncherError::Message("Установка сервера отменена".to_string()));
-                    }
-                    if let Some(done) = child.try_wait()? {
-                        break done;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                };
-                if let Some(h) = t1 {
-                    let _ = h.join();
-                }
-                if let Some(h) = t2 {
-                    let _ = h.join();
-                }
-                Ok(st)
-            })
-            .await
-            .map_err(|e| LauncherError::Message(e.to_string()))??;
-
             let _ = fs::remove_file(&installer_jar);
+            let _ = fs::remove_file(srv.path.join("installer.jar.log"));
             if !status.success() {
-                return Err(LauncherError::Message(
-                    "Ошибка при установке серверного ядра".to_string(),
-                ));
+                let tail = captured_lines
+                    .iter()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .cloned()
+                    .unwrap_or_default();
+                return Err(LauncherError::Message(if tail.is_empty() {
+                    format!(
+                        "Ошибка при установке серверного ядра (код {})",
+                        status.code().unwrap_or(-1)
+                    )
+                } else {
+                    format!("Ошибка при установке серверного ядра: {tail}")
+                }));
             }
             srv.core_version = Some(lv);
             fs::create_dir_all(srv.path.join("mods"))?;
@@ -1447,6 +1625,29 @@ fn find_win_args_file(dir: &Path) -> Option<PathBuf> {
     None
 }
 
+fn find_forge_jar(dir: &Path) -> Option<PathBuf> {
+    let mut fallback: Option<PathBuf> = None;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if lower.starts_with("forge-") && lower.ends_with(".jar") && !lower.ends_with("-installer.jar") {
+                if lower.ends_with("-shim.jar") {
+                    return Some(p);
+                }
+                fallback = Some(p);
+            }
+        }
+    }
+    fallback
+}
+
 pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
     let srv = get_server(server_id)?;
     {
@@ -1533,6 +1734,9 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
     cmd.arg(format!("-Xmx{}M", srv.memory_mb));
     cmd.arg("-Xms1M");
     cmd.arg(format!("-XX:ActiveProcessorCount={}", srv.cpu_threads));
+    cmd.arg("-Dfile.encoding=UTF-8");
+    cmd.arg("-Dstdout.encoding=UTF-8");
+    cmd.arg("-Dstderr.encoding=UTF-8");
     cmd.arg("-Dterminal.jline=false");
     cmd.arg("-Djline.terminal=jline.UnsupportedTerminal");
     for flag in srv.jvm_args.split_whitespace() {
@@ -1543,6 +1747,18 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
     let server_jar = srv.path.join("server.jar");
     if srv.core == ServerCore::Fabric && fabric_launch.exists() {
         cmd.arg("-jar").arg(&fabric_launch).arg("nogui");
+    } else if matches!(srv.core, ServerCore::Forge | ServerCore::NeoForge) {
+        if let Some(args_file) = find_win_args_file(&srv.path) {
+            cmd.arg(format!("@{}", args_file.to_string_lossy())).arg("nogui");
+        } else if let Some(forge_jar) = find_forge_jar(&srv.path) {
+            cmd.arg("-jar").arg(&forge_jar).arg("nogui");
+        } else if server_jar.exists() {
+            cmd.arg("-jar").arg(&server_jar).arg("nogui");
+        } else {
+            return Err(LauncherError::Message(
+                "Не найден запускаемый файл сервера (переустановите ядро)".to_string(),
+            ));
+        }
     } else if server_jar.exists() {
         cmd.arg("-jar").arg(&server_jar).arg("nogui");
     } else if let Some(args_file) = find_win_args_file(&srv.path) {
@@ -1600,9 +1816,9 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
         let ah = app.clone();
         let sid = server_id.to_string();
         std::thread::spawn(move || {
-            for line in BufReader::new(out).lines().map_while(Result::ok) {
-                emit_server_log(&ah, &sid, &line);
-            }
+            read_lossy_lines(out, |line| {
+                emit_server_log(&ah, &sid, line);
+            });
         });
     }
 
@@ -1610,9 +1826,9 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
         let ah = app.clone();
         let sid = server_id.to_string();
         std::thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
+            read_lossy_lines(err, |line| {
                 emit_server_log(&ah, &sid, &format!("[ERR] {line}"));
-            }
+            });
         });
     }
 
