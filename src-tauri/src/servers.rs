@@ -761,21 +761,42 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
                 .join(format!("{mc}.json"));
             let raw = fs::read_to_string(meta_path)?;
             let parsed: VanillaServerMeta = serde_json::from_str(&raw)?;
-            let dl = parsed
-                .downloads
-                .and_then(|d| d.server)
-                .ok_or_else(|| {
-                    LauncherError::Message(format!(
-                        "Для версии {mc} нет серверного файла Vanilla"
-                    ))
-                })?;
-
             let dest = srv.path.join("server.jar");
             if dest.exists() {
                 let _ = fs::remove_file(&dest);
             }
             emit_server_log(app, server_id, "[CubeX] Скачивание server.jar...");
-            download_file(&client, &dl.url, &dest, dl.sha1.as_deref()).await?;
+
+            if let Some(dl) = parsed.downloads.and_then(|d| d.server) {
+                download_file(&client, &dl.url, &dest, dl.sha1.as_deref()).await?;
+            } else {
+                let series = mc.split('.').take(2).collect::<Vec<_>>().join(".");
+                let mut candidates = vec![format!(
+                    "https://files.betacraft.uk/server-archive/release/{series}/{mc}.jar"
+                )];
+                if mc == "1.0" {
+                    candidates.push(
+                        "https://files.betacraft.uk/server-archive/release/1.0/1.0.0.jar"
+                            .to_string(),
+                    );
+                    candidates.push(
+                        "https://files.betacraft.uk/server-archive/release/1.0/1.0.1.jar"
+                            .to_string(),
+                    );
+                }
+                let mut downloaded = false;
+                for url in candidates {
+                    if download_file(&client, &url, &dest, None).await.is_ok() {
+                        downloaded = true;
+                        break;
+                    }
+                }
+                if !downloaded {
+                    return Err(LauncherError::Message(format!(
+                        "Для версии {mc} нет серверного файла Vanilla"
+                    )));
+                }
+            }
             srv.core_version = Some(mc);
         }
         ServerCore::Paper => {

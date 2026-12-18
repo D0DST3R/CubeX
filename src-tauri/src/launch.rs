@@ -251,7 +251,7 @@ pub async fn launch_instance(
     } else {
         cfg.game_options.clone()
     };
-    options_to_apply.write_to_file(&instance.path.join("options.txt"))?;
+    options_to_apply.write_to_file_for_version(&instance.path.join("options.txt"), &instance.mc_version)?;
 
     let vanilla = ensure_vanilla_meta(&instance.mc_version).await?;
     let extra = ensure_loader_meta(

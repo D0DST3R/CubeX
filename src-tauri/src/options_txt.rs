@@ -77,14 +77,47 @@ impl Default for GameOptions {
     }
 }
 
+fn parse_mc_minor(mc_version: &str) -> (u32, u32) {
+    let mut parts = mc_version.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(20);
+    (major, minor)
+}
+
+fn format_lang_for_mc(lang: &str, major: u32, minor: u32) -> String {
+    if major == 1 && minor <= 10 {
+        if let Some((a, b)) = lang.split_once('_') {
+            return format!("{}_{}", a.to_lowercase(), b.to_uppercase());
+        }
+    }
+    lang.to_lowercase()
+}
+
 impl GameOptions {
     pub fn to_entries(&self) -> Vec<(&'static str, String)> {
-        vec![
-            ("lang", self.lang.clone()),
+        self.to_entries_for_version("1.21.4")
+    }
+
+    pub fn to_entries_for_version(&self, mc_version: &str) -> Vec<(&'static str, String)> {
+        let (major, minor) = parse_mc_minor(mc_version);
+        let lang_val = format_lang_for_mc(&self.lang, major, minor);
+        let fov_val = if major == 1 && minor <= 7 {
+            self.fov.clamp(0.0, 1.0)
+        } else {
+            self.fov
+        };
+        let ao_val = if major == 1 && minor <= 12 {
+            if self.ao { "2".to_string() } else { "0".to_string() }
+        } else {
+            self.ao.to_string()
+        };
+
+        let mut list = vec![
+            ("lang", lang_val),
             ("renderDistance", self.render_distance.to_string()),
             ("simulationDistance", self.simulation_distance.to_string()),
             ("maxFps", self.max_fps.to_string()),
-            ("fov", format!("{:.2}", self.fov)),
+            ("fov", format!("{:.2}", fov_val)),
             ("guiScale", self.gui_scale.to_string()),
             ("fullscreen", self.fullscreen.to_string()),
             ("enableVsync", self.enable_vsync.to_string()),
@@ -97,7 +130,7 @@ impl GameOptions {
             ("gamma", format!("{:.2}", self.gamma)),
             ("mipmapLevels", self.mipmap_levels.to_string()),
             ("biomeBlendRadius", self.biome_blend_radius.to_string()),
-            ("ao", self.ao.to_string()),
+            ("ao", ao_val),
             ("entityDistanceScaling", format!("{:.2}", self.entity_distance_scaling)),
             ("mouseSensitivity", format!("{:.2}", self.mouse_sensitivity)),
             ("rawMouseInput", self.raw_mouse_input.to_string()),
@@ -110,7 +143,24 @@ impl GameOptions {
             ("soundCategory_weather", format!("{:.2}", self.sound_weather)),
             ("soundCategory_block", format!("{:.2}", self.sound_block)),
             ("soundCategory_ambient", format!("{:.2}", self.sound_ambient)),
-        ]
+        ];
+
+        if major == 1 && minor <= 15 {
+            list.push((
+                "fancyGraphics",
+                if self.graphics_mode >= 1 {
+                    "true".to_string()
+                } else {
+                    "false".to_string()
+                },
+            ));
+        }
+        if major == 1 && minor <= 6 {
+            list.push(("sound", format!("{:.2}", self.sound_master)));
+            list.push(("music", format!("{:.2}", self.sound_music)));
+        }
+
+        list
     }
 
     #[allow(dead_code)]
@@ -275,7 +325,12 @@ impl GameOptions {
         Ok(opts)
     }
 
+    #[allow(dead_code)]
     pub fn write_to_file(&self, path: &Path) -> AppResult<()> {
+        self.write_to_file_for_version(path, "1.21.4")
+    }
+
+    pub fn write_to_file_for_version(&self, path: &Path, mc_version: &str) -> AppResult<()> {
         let mut map: BTreeMap<String, String> = BTreeMap::new();
 
         if path.exists() {
@@ -287,7 +342,7 @@ impl GameOptions {
             }
         }
 
-        for (k, v) in self.to_entries() {
+        for (k, v) in self.to_entries_for_version(mc_version) {
             map.insert(k.to_string(), v);
         }
 
