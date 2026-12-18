@@ -149,8 +149,10 @@ fn open_instance_folder(id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-fn detect_java() -> Vec<JavaInstallation> {
-    detect_java_installations()
+async fn detect_java() -> Vec<JavaInstallation> {
+    tokio::task::spawn_blocking(detect_java_installations)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]

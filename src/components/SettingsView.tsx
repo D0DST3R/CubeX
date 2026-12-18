@@ -92,7 +92,16 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
                   key={String(opt.v)}
                   type="button"
                   className={`seg-btn ${(draft.language ?? null) === opt.v ? "active" : ""}`}
-                  onClick={() => setDraft({ ...draft, language: opt.v })}
+                  onClick={async () => {
+                    const next = { ...draft, language: opt.v };
+                    setDraft(next);
+                    try {
+                      const saved = await api.updateConfig(next);
+                      onConfigChange(saved);
+                    } catch (err) {
+                      onNotify(String(err), true);
+                    }
+                  }}
                 >
                   {opt.l}
                 </button>
