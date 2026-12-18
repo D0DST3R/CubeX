@@ -111,6 +111,53 @@ pub async fn download_and_run_update(download_url: &str, asset_name: &str) -> Ap
     let dest = dir.join(asset_name);
     download_file(&http_client(), download_url, &dest, None).await?;
 
-    Command::new(&dest).spawn()?;
+    let pid = std::process::id();
+    let current_exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let dest_str = dest.to_string_lossy().to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let dest_escaped = dest_str.replace('\'', "''");
+        let exe_escaped = current_exe.replace('\'', "''");
+        let install_cmd = if asset_name.to_lowercase().ends_with(".msi") {
+            format!(
+                "Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{}','/passive' -Wait",
+                dest_escaped
+            )
+        } else {
+            format!(
+                "Start-Process -FilePath '{}' -ArgumentList '/S' -Wait",
+                dest_escaped
+            )
+        };
+        let relaunch_cmd = if !exe_escaped.is_empty() {
+            format!(
+                "; if (Test-Path '{}') {{ Start-Process -FilePath '{}' }}",
+                exe_escaped, exe_escaped
+            )
+        } else {
+            String::new()
+        };
+        let script = format!(
+            "Wait-Process -Id {} -Timeout 15 -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 400; {}{}",
+            pid, install_cmd, relaunch_cmd
+        );
+
+        Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Command::new(&dest).spawn()?;
+    }
+
     Ok(())
 }

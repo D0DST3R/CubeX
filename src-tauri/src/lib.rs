@@ -556,8 +556,14 @@ async fn check_app_update() -> AppResult<UpdateCheckResult> {
 }
 
 #[tauri::command]
-async fn install_app_update(download_url: String, asset_name: String) -> AppResult<()> {
-    download_and_run_update(&download_url, &asset_name).await
+async fn install_app_update(
+    app: AppHandle,
+    download_url: String,
+    asset_name: String,
+) -> AppResult<()> {
+    download_and_run_update(&download_url, &asset_name).await?;
+    app.exit(0);
+    Ok(())
 }
 
 #[tauri::command]
