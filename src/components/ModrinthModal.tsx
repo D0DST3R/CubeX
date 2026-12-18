@@ -180,6 +180,18 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
     }
   };
 
+  const handleToggleFile = async (
+    type: "mod" | "resourcepack" | "shader",
+    filename: string
+  ) => {
+    try {
+      await api.toggleInstContent(instance.id, type, filename);
+      await loadInstalled();
+    } catch (e) {
+      onNotify(String(e), true);
+    }
+  };
+
   return createPortal(
     <div className="modal-backdrop">
       <div className="modal-card modrinth-modal">
@@ -319,15 +331,23 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
               ) : (
                 <div className="installed-items">
                   {installedMods.map((f) => (
-                    <div key={f.filename} className="installed-row">
-                      <span className="mono small">{f.filename}</span>
+                    <div key={f.filename} className="installed-row" style={f.disabled ? { opacity: 0.55 } : undefined}>
+                      <span className="mono small">{f.filename.replace(/\.disabled$/, "")}</span>
                       <div className="installed-right">
                         <span className="muted small num">
                           {formatBytes(f.sizeBytes)}
                         </span>
+                        <label className="switch" title={f.disabled ? tr("Включить", "Enable") : tr("Отключить", "Disable")}>
+                          <input
+                            type="checkbox"
+                            checked={!f.disabled}
+                            onChange={() => handleToggleFile("mod", f.filename)}
+                          />
+                          <span className="slider" />
+                        </label>
                         <button
                           className="btn icon-btn danger"
-                          title="Удалить файл"
+                          title={tr("Удалить файл", "Delete file")}
                           onClick={() => handleDeleteFile("mod", f.filename)}
                         >
                           <Trash2 size={14} />
@@ -346,15 +366,23 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
               ) : (
                 <div className="installed-items">
                   {installedPacks.map((f) => (
-                    <div key={f.filename} className="installed-row">
-                      <span className="mono small">{f.filename}</span>
+                    <div key={f.filename} className="installed-row" style={f.disabled ? { opacity: 0.55 } : undefined}>
+                      <span className="mono small">{f.filename.replace(/\.disabled$/, "")}</span>
                       <div className="installed-right">
                         <span className="muted small num">
                           {formatBytes(f.sizeBytes)}
                         </span>
+                        <label className="switch" title={f.disabled ? tr("Включить", "Enable") : tr("Отключить", "Disable")}>
+                          <input
+                            type="checkbox"
+                            checked={!f.disabled}
+                            onChange={() => handleToggleFile("resourcepack", f.filename)}
+                          />
+                          <span className="slider" />
+                        </label>
                         <button
                           className="btn icon-btn danger"
-                          title="Удалить файл"
+                          title={tr("Удалить файл", "Delete file")}
                           onClick={() =>
                             handleDeleteFile("resourcepack", f.filename)
                           }
@@ -375,15 +403,23 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
               ) : (
                 <div className="installed-items">
                   {installedShaders.map((f) => (
-                    <div key={f.filename} className="installed-row">
-                      <span className="mono small">{f.filename}</span>
+                    <div key={f.filename} className="installed-row" style={f.disabled ? { opacity: 0.55 } : undefined}>
+                      <span className="mono small">{f.filename.replace(/\.disabled$/, "")}</span>
                       <div className="installed-right">
                         <span className="muted small num">
                           {formatBytes(f.sizeBytes)}
                         </span>
+                        <label className="switch" title={f.disabled ? tr("Включить", "Enable") : tr("Отключить", "Disable")}>
+                          <input
+                            type="checkbox"
+                            checked={!f.disabled}
+                            onChange={() => handleToggleFile("shader", f.filename)}
+                          />
+                          <span className="slider" />
+                        </label>
                         <button
                           className="btn icon-btn danger"
-                          title="Удалить файл"
+                          title={tr("Удалить файл", "Delete file")}
                           onClick={() =>
                             handleDeleteFile("shader", f.filename)
                           }

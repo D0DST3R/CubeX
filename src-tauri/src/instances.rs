@@ -37,6 +37,8 @@ pub struct Instance {
     pub created_at: DateTime<Utc>,
     pub last_played: Option<DateTime<Utc>>,
     #[serde(default)]
+    pub play_time_seconds: u64,
+    #[serde(default)]
     pub ready: bool,
     #[serde(default)]
     pub cover: Option<String>,
@@ -220,6 +222,7 @@ pub fn create_instance(req: CreateInstanceRequest) -> AppResult<Instance> {
         game_options: req.game_options,
         created_at: Utc::now(),
         last_played: None,
+        play_time_seconds: 0,
         ready: false,
         cover: Some(
             req.cover
@@ -343,6 +346,7 @@ pub fn clone_instance(id: &str) -> AppResult<Instance> {
         game_options: src.game_options,
         created_at: Utc::now(),
         last_played: None,
+        play_time_seconds: 0,
         ready: src.ready,
         cover: src.cover,
     };
@@ -844,4 +848,303 @@ pub fn delete_instance_backup(id: &str, filename: &str) -> AppResult<()> {
         fs::remove_file(p)?;
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotEntry {
+    pub filename: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+    pub data_url: String,
+}
+
+pub fn list_instance_screenshots(id: &str) -> AppResult<Vec<ScreenshotEntry>> {
+    use base64::Engine;
+    let inst = get_instance(id)?;
+    let dir = inst.path.join("screenshots");
+    if !dir.exists() {
+        return Ok(Vec::new());
+    }
+    let mut items: Vec<(String, u64, String, PathBuf)> = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_file() {
+            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                let low = name.to_lowercase();
+                if low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") {
+                    let meta = entry.metadata().ok();
+                    let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+                    let created_at = meta
+                        .and_then(|m| m.modified().ok())
+                        .map(|t| {
+                            let dt: DateTime<Utc> = t.into();
+                            dt.with_timezone(&chrono::Local)
+                                .format("%d.%m.%Y %H:%M")
+                                .to_string()
+                        })
+                        .unwrap_or_default();
+                    items.push((name.to_string(), size_bytes, created_at, p));
+                }
+            }
+        }
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.truncate(40);
+
+    let mut out = Vec::with_capacity(items.len());
+    for (filename, size_bytes, created_at, p) in items {
+        if let Ok(bytes) = fs::read(&p) {
+            let mime = if filename.to_lowercase().ends_with(".png") {
+                "image/png"
+            } else {
+                "image/jpeg"
+            };
+            let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+            out.push(ScreenshotEntry {
+                filename,
+                size_bytes,
+                created_at,
+                data_url: format!("data:{mime};base64,{b64}"),
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn delete_instance_screenshot(id: &str, filename: &str) -> AppResult<()> {
+    if !crate::mojang::is_safe_segment(filename) {
+        return Err(LauncherError::Message("Некорректное имя файла".to_string()));
+    }
+    let inst = get_instance(id)?;
+    let p = inst.path.join("screenshots").join(filename);
+    if p.exists() {
+        fs::remove_file(p)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfManifest {
+    name: Option<String>,
+    overrides: Option<String>,
+    minecraft: CfManifestMc,
+    #[serde(default)]
+    files: Vec<CfManifestFile>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfManifestMc {
+    version: String,
+    #[serde(default)]
+    mod_loaders: Vec<CfManifestLoader>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CfManifestLoader {
+    id: String,
+    primary: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CfManifestFile {
+    #[serde(rename = "projectID")]
+    project_id: u64,
+    #[serde(rename = "fileID")]
+    file_id: u64,
+}
+
+#[derive(Debug, Deserialize)]
+struct CfWidgetProject {
+    files: Option<Vec<CfWidgetFile>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CfWidgetFile {
+    id: u64,
+    name: String,
+}
+
+pub async fn import_instance_curseforge_zip(
+    app: Option<&tauri::AppHandle>,
+    src_path: &Path,
+    custom_name: Option<String>,
+) -> AppResult<Instance> {
+    use futures_util::stream::{self, StreamExt};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tauri::Emitter;
+
+    let emit_step = |msg: String| {
+        if let Some(a) = app {
+            let _ = a.emit("modpack-install-log", msg);
+        }
+    };
+
+    emit_step("Чтение архива CurseForge (.zip)...".to_string());
+    let file = fs::File::open(src_path)?;
+    let mut archive = zip::ZipArchive::new(file)?;
+
+    let manifest: CfManifest = {
+        let mut idx_entry = archive.by_name("manifest.json").map_err(|_| {
+            LauncherError::Message("В архиве не найден manifest.json (это не модпак CurseForge)".to_string())
+        })?;
+        let mut raw = String::new();
+        std::io::Read::read_to_string(&mut idx_entry, &mut raw)?;
+        serde_json::from_str(&raw)?
+    };
+
+    let mc_version = manifest.minecraft.version.clone();
+    let primary_loader = manifest
+        .minecraft
+        .mod_loaders
+        .iter()
+        .find(|l| l.primary.unwrap_or(false))
+        .or_else(|| manifest.minecraft.mod_loaders.first());
+
+    let (loader, loader_version) = match primary_loader {
+        Some(l) if l.id.starts_with("fabric-") => (
+            ModLoader::Fabric,
+            Some(l.id.trim_start_matches("fabric-").to_string()),
+        ),
+        Some(l) if l.id.starts_with("quilt-") => (
+            ModLoader::Quilt,
+            Some(l.id.trim_start_matches("quilt-").to_string()),
+        ),
+        Some(l) if l.id.starts_with("neoforge-") => (
+            ModLoader::NeoForge,
+            Some(l.id.trim_start_matches("neoforge-").to_string()),
+        ),
+        Some(l) if l.id.starts_with("forge-") => (
+            ModLoader::Forge,
+            Some(l.id.trim_start_matches("forge-").to_string()),
+        ),
+        _ => (ModLoader::Vanilla, None),
+    };
+
+    let name = custom_name
+        .filter(|s| !s.trim().is_empty())
+        .or(manifest.name)
+        .unwrap_or_else(|| "CurseForge Modpack".to_string());
+
+    let inst = create_instance(CreateInstanceRequest {
+        name,
+        mc_version,
+        loader,
+        loader_version,
+        custom_settings: false,
+        custom_dir: None,
+        memory_mb: None,
+        jvm_args: None,
+        java_path: None,
+        window_width: None,
+        window_height: None,
+        game_options: None,
+        cover: None,
+    })?;
+
+    let overrides_prefix = manifest
+        .overrides
+        .unwrap_or_else(|| "overrides".to_string())
+        .trim_end_matches('/')
+        .to_string();
+    let prefix_slash = format!("{overrides_prefix}/");
+
+    emit_step(format!("Распаковка overrides в «{}»...", inst.name));
+    for i in 0..archive.len() {
+        let mut entry = archive.by_index(i)?;
+        let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            continue;
+        };
+        let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+        if let Some(stripped) = rel_str.strip_prefix(&prefix_slash) {
+            if stripped.is_empty() {
+                continue;
+            }
+            let out_path = inst.path.join(stripped);
+            if entry.is_dir() {
+                fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                let mut out_f = fs::File::create(&out_path)?;
+                std::io::copy(&mut entry, &mut out_f)?;
+            }
+        }
+    }
+
+    let mods_dir = inst.path.join("mods");
+    fs::create_dir_all(&mods_dir)?;
+
+    let total_files = manifest.files.len();
+    emit_step(format!("Загрузка модов CurseForge ({total_files} шт.)..."));
+
+    let client = crate::mojang::http_client();
+    let counter = Arc::new(AtomicUsize::new(0));
+    let app_opt = app.cloned();
+
+    let results: Vec<AppResult<()>> = stream::iter(manifest.files)
+        .map(|f| {
+            let client = client.clone();
+            let mods_dir = mods_dir.clone();
+            let counter = Arc::clone(&counter);
+            let app_opt = app_opt.clone();
+            async move {
+                let mut fname = format!("{}-{}.jar", f.project_id, f.file_id);
+                let mut ok = false;
+
+                let widget_url = format!("https://api.cfwidget.com/{}", f.project_id);
+                if let Ok(resp) = client.get(&widget_url).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(proj) = resp.json::<CfWidgetProject>().await {
+                            if let Some(files) = proj.files {
+                                if let Some(found) = files.into_iter().find(|x| x.id == f.file_id) {
+                                    if crate::mojang::is_safe_segment(&found.name) {
+                                        fname = found.name;
+                                        let hi = f.file_id / 1000;
+                                        let lo = f.file_id % 1000;
+                                        let cdn_url = format!(
+                                            "https://mediafilez.forgecdn.net/files/{hi}/{lo}/{fname}"
+                                        );
+                                        let dest = mods_dir.join(&fname);
+                                        if crate::mojang::download_file(&client, &cdn_url, &dest, None)
+                                            .await
+                                            .is_ok()
+                                        {
+                                            ok = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                if let Some(a) = &app_opt {
+                    let msg = if ok {
+                        format!("Скачивание [{n}/{total_files}]: {fname}")
+                    } else {
+                        format!("Пропущено [{n}/{total_files}]: {fname}")
+                    };
+                    let _ = a.emit("modpack-install-log", msg);
+                }
+                Ok(())
+            }
+        })
+        .buffer_unordered(8)
+        .collect()
+        .await;
+
+    for r in results {
+        r?;
+    }
+
+    emit_step(format!("Сборка «{}» полностью готова.", inst.name));
+    Ok(inst)
 }

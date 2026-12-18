@@ -4,6 +4,7 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import {
   Archive,
+  Camera,
   Copy,
   Download,
   FileText,
@@ -15,6 +16,7 @@ import {
   Plus,
   RotateCcw,
   Settings2,
+  Square,
   Trash2,
   Upload,
   X,
@@ -32,6 +34,7 @@ import {
   type LoaderVersionEntry,
   type McVersionEntry,
   type ModLoader,
+  type ScreenshotEntry,
 } from "../types";
 import { CoverPicker } from "./CoverPicker";
 import { ModrinthModal } from "./ModrinthModal";
@@ -82,6 +85,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   const [instWorlds, setInstWorlds] = useState<string[]>([]);
   const [instBackups, setInstBackups] = useState<InstanceBackupEntry[]>([]);
   const [instBackupBusy, setInstBackupBusy] = useState(false);
+
+  const [screenshotInstance, setScreenshotInstance] = useState<Instance | null>(null);
+  const [screenshots, setScreenshots] = useState<ScreenshotEntry[]>([]);
+  const [previewShot, setPreviewShot] = useState<ScreenshotEntry | null>(null);
 
   const [mcVersions, setMcVersions] = useState<McVersionEntry[]>([]);
   const [onlyReleases, setOnlyReleases] = useState(true);
@@ -143,6 +150,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     });
     const u4 = listen<{ instanceId: string; exitCode: number }>("instance-exited", (ev) => {
       setRunningIds((prev) => prev.filter((id) => id !== ev.payload.instanceId));
+      loadInstances();
       if (ev.payload.exitCode !== 0) {
         onNotify(tr(`Игра завершилась с ошибкой (код ${ev.payload.exitCode})`, `Game exited with error (code ${ev.payload.exitCode})`), true);
         openLogViewer(ev.payload.instanceId, tr("Лог ошибки запуска", "Launch error log"));
@@ -234,13 +242,19 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   }, [showCreate, loader, mcVersion]);
 
   const isDraggingMrpack = useFileDrop(
-    !showCreate && !editing && !contentInstance && !backupInstance && !downloadModalOpen,
+    !showCreate && !editing && !contentInstance && !backupInstance && !screenshotInstance && !downloadModalOpen,
     async (paths) => {
-      const mrpack = paths.find((p) => p.toLowerCase().endsWith(".mrpack"));
-      if (!mrpack) return;
+      const pack = paths.find((p) => {
+        const low = p.toLowerCase();
+        return low.endsWith(".mrpack") || low.endsWith(".zip");
+      });
+      if (!pack) return;
       try {
-        onNotify(tr("Импорт сборки .mrpack...", "Importing .mrpack modpack..."));
-        const created = await api.importMrpack(mrpack, null);
+        const isCf = pack.toLowerCase().endsWith(".zip");
+        onNotify(tr(isCf ? "Импорт модпака CurseForge (.zip)..." : "Импорт сборки .mrpack...", isCf ? "Importing CurseForge modpack (.zip)..." : "Importing .mrpack modpack..."));
+        const created = isCf
+          ? await api.importCurseforgeZip(pack, null)
+          : await api.importMrpack(pack, null);
         await loadInstances();
         onNotify(tr(`Сборка «${created.name}» импортирована`, `Instance "${created.name}" imported`));
       } catch (err) {
@@ -474,15 +488,38 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     }
   };
 
+  const openScreenshotsModal = async (inst: Instance) => {
+    setScreenshotInstance(inst);
+    setPreviewShot(null);
+    try {
+      const list = await api.listInstScreenshots(inst.id);
+      setScreenshots(list);
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
+  const handleStopInstance = async (inst: Instance) => {
+    try {
+      await api.stopInstance(inst.id);
+      onNotify(tr(`Остановка «${inst.name}»...`, `Stopping "${inst.name}"...`));
+    } catch (err) {
+      onNotify(String(err), true);
+    }
+  };
+
   const handleImportMrpack = async () => {
     const file = await open({
       multiple: false,
-      filters: [{ name: "Modrinth Pack", extensions: ["mrpack"] }],
+      filters: [{ name: "Modpacks (.mrpack, .zip)", extensions: ["mrpack", "zip"] }],
     });
     if (typeof file !== "string") return;
     try {
-      onNotify(tr("Импорт сборки .mrpack...", "Importing .mrpack modpack..."));
-      const created = await api.importMrpack(file, null);
+      const isCf = file.toLowerCase().endsWith(".zip");
+      onNotify(tr(isCf ? "Импорт модпака CurseForge (.zip)..." : "Импорт сборки .mrpack...", isCf ? "Importing CurseForge modpack (.zip)..." : "Importing .mrpack modpack..."));
+      const created = isCf
+        ? await api.importCurseforgeZip(file, null)
+        : await api.importMrpack(file, null);
       await loadInstances();
       onNotify(tr(`Сборка «${created.name}» импортирована`, `Instance "${created.name}" imported`));
     } catch (err) {
@@ -516,7 +553,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   return (
     <div className="view-container">
       {isDraggingMrpack && (
-        <div className="drop-overlay">{tr("Отпустите файл .mrpack, чтобы импортировать сборку", "Drop .mrpack file to import modpack")}</div>
+        <div className="drop-overlay">{tr("Отпустите файл .mrpack или .zip, чтобы импортировать сборку", "Drop .mrpack or .zip file to import modpack")}</div>
       )}
       <div className="view-header">
         <div>
@@ -525,7 +562,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
         <div className="server-panel-actions">
           <button className="btn" onClick={handleImportMrpack}>
             <Upload size={15} />
-            {tr("Импорт .mrpack", "Import .mrpack")}
+            {tr("Импорт сборки", "Import pack")}
           </button>
           <button className="btn primary" onClick={openCreateModal}>
             <Plus size={16} />
@@ -572,25 +609,40 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   <span className="square-ver" title={inst.name}>
                     {inst.name}
                   </span>
+                  {(inst.playTimeSeconds ?? 0) >= 60 && (
+                    <span className="running-tag num" style={{ opacity: 0.85 }}>
+                      {(inst.playTimeSeconds ?? 0) >= 3600
+                        ? `${((inst.playTimeSeconds ?? 0) / 3600).toFixed(1)} ${tr("ч", "h")}`
+                        : `${Math.round((inst.playTimeSeconds ?? 0) / 60)} ${tr("м", "m")}`}
+                    </span>
+                  )}
                 </div>
 
                 <div className="square-spacer" />
 
                 <div className="square-actions">
-                  <button
-                    className="btn primary icon-btn"
-                    title={
-                      isRunning
-                        ? tr("Сборка уже запущена", "Instance is already running")
-                        : inst.ready
+                  {isRunning ? (
+                    <button
+                      className="btn danger icon-btn"
+                      title={tr("Остановить игру", "Stop game")}
+                      onClick={() => handleStopInstance(inst)}
+                    >
+                      <Square size={15} />
+                    </button>
+                  ) : (
+                    <button
+                      className="btn primary icon-btn"
+                      title={
+                        inst.ready
                           ? tr("Играть", "Play")
                           : tr("Докачать и играть", "Finish download and play")
-                    }
-                    disabled={isRunning || isDownloading || downloadingId !== null}
-                    onClick={() => handlePlay(inst)}
-                  >
-                    <Play size={16} />
-                  </button>
+                      }
+                      disabled={isDownloading || downloadingId !== null}
+                      onClick={() => handlePlay(inst)}
+                    >
+                      <Play size={16} />
+                    </button>
+                  )}
                   <button
                     className="btn icon-btn"
                     title={tr("Моды и ресурспаки", "Mods and resource packs")}
@@ -638,6 +690,17 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                         >
                           <Archive size={14} />
                           {tr("Бэкапы миров", "World backups")}
+                        </button>
+                        <button
+                          type="button"
+                          className="card-menu-item"
+                          onClick={() => {
+                            setOpenMenuId(null);
+                            openScreenshotsModal(inst);
+                          }}
+                        >
+                          <Camera size={14} />
+                          {tr("Скриншоты", "Screenshots")}
                         </button>
                         <button
                           type="button"
@@ -1189,6 +1252,96 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                             onClick={() => handleDeleteWorldBackup(b.filename)}
                           >
                             <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+      {screenshotInstance &&
+        createPortal(
+          <div className="modal-backdrop">
+            <div className="modal-card modrinth-modal">
+              <div className="modal-header">
+                <h2>{tr("Скриншоты", "Screenshots")}: {screenshotInstance.name}</h2>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    type="button"
+                    className="btn small-btn"
+                    onClick={() => api.openInstScreenshotsFolder(screenshotInstance.id)}
+                  >
+                    <FolderOpen size={14} />
+                    {tr("Папка", "Folder")}
+                  </button>
+                  <button
+                    className="btn icon-btn"
+                    onClick={() => {
+                      setScreenshotInstance(null);
+                      setPreviewShot(null);
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+              <div className="modal-body">
+                {previewShot ? (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    <img
+                      src={previewShot.dataUrl}
+                      alt={previewShot.filename}
+                      style={{ width: "100%", borderRadius: 10, maxHeight: "60vh", objectFit: "contain", background: "#000" }}
+                    />
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <span className="mono small muted">{previewShot.filename} · {previewShot.createdAt}</span>
+                      <button type="button" className="btn small-btn" onClick={() => setPreviewShot(null)}>
+                        {tr("Назад к списку", "Back to gallery")}
+                      </button>
+                    </div>
+                  </div>
+                ) : screenshots.length === 0 ? (
+                  <p className="muted small">
+                    {tr("Скриншотов пока нет. Нажмите F2 в игре, чтобы сделать снимок.", "No screenshots yet. Press F2 in-game to take a screenshot.")}
+                  </p>
+                ) : (
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(170px, 1fr))", gap: 10 }}>
+                    {screenshots.map((s) => (
+                      <div
+                        key={s.filename}
+                        style={{
+                          background: "rgba(255,255,255,0.03)",
+                          border: "1px solid var(--border)",
+                          borderRadius: 10,
+                          overflow: "hidden",
+                          display: "flex",
+                          flexDirection: "column",
+                        }}
+                      >
+                        <img
+                          src={s.dataUrl}
+                          alt={s.filename}
+                          style={{ width: "100%", height: 104, objectFit: "cover", cursor: "pointer" }}
+                          onClick={() => setPreviewShot(s)}
+                        />
+                        <div style={{ padding: "6px 8px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+                          <span className="mono small" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                            {s.filename}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn icon-btn danger"
+                            style={{ width: 26, height: 26, padding: 0 }}
+                            onClick={async () => {
+                              await api.deleteInstScreenshot(screenshotInstance.id, s.filename);
+                              setScreenshots((prev) => prev.filter((x) => x.filename !== s.filename));
+                            }}
+                          >
+                            <Trash2 size={13} />
                           </button>
                         </div>
                       </div>

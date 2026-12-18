@@ -55,6 +55,7 @@ struct ModrinthFile {
 pub struct InstalledFile {
     pub filename: String,
     pub size_bytes: u64,
+    pub disabled: bool,
 }
 
 fn loader_slug(loader: &ModLoader) -> Option<&'static str> {
@@ -372,6 +373,7 @@ pub fn list_installed_content(instance_id: &str, project_type: &str) -> AppResul
                 files.push(InstalledFile {
                     filename: name.to_string(),
                     size_bytes,
+                    disabled: name.ends_with(".disabled"),
                 });
             }
         }
@@ -395,6 +397,30 @@ pub fn remove_installed_content(
         fs::remove_file(path)?;
     }
     Ok(())
+}
+
+pub fn toggle_installed_content(
+    instance_id: &str,
+    project_type: &str,
+    filename: &str,
+) -> AppResult<bool> {
+    if !is_safe_segment(filename) {
+        return Err(LauncherError::Message("Некорректное имя файла".to_string()));
+    }
+    let inst = get_instance(instance_id)?;
+    let (_, folder) = resolve_content_type(project_type);
+    let dir = inst.path.join(folder);
+    let src = dir.join(filename);
+    if !src.exists() {
+        return Err(LauncherError::Message("Файл не найден".to_string()));
+    }
+    let (next_name, now_disabled) = if let Some(stripped) = filename.strip_suffix(".disabled") {
+        (stripped.to_string(), false)
+    } else {
+        (format!("{filename}.disabled"), true)
+    };
+    fs::rename(&src, dir.join(next_name))?;
+    Ok(now_disabled)
 }
 
 pub async fn install_modrinth_modpack(

@@ -26,17 +26,19 @@ use config::{
 use error::AppResult;
 use instances::{
     clone_instance, create_instance, create_instance_world_backup, delete_instance,
-    delete_instance_backup, export_instance_mrpack, get_instance, import_instance_mrpack,
-    list_instance_backups, list_instance_worlds, list_instances, read_instance_log,
+    delete_instance_backup, delete_instance_screenshot, export_instance_mrpack, get_instance,
+    import_instance_curseforge_zip, import_instance_mrpack, list_instance_backups,
+    list_instance_screenshots, list_instance_worlds, list_instances, read_instance_log,
     restore_instance_backup, save_instance, update_instance, CreateInstanceRequest, Instance,
-    InstanceBackupEntry, ModLoader, UpdateInstanceRequest,
+    InstanceBackupEntry, ModLoader, ScreenshotEntry, UpdateInstanceRequest,
 };
 use java::{detect_java_installations, JavaInstallation};
 use launch::RunningState;
 use modrinth::{
     copy_local_file_to_instance, install_curseforge_project, install_modrinth_modpack,
     install_modrinth_project, list_installed_content, remove_installed_content,
-    search_curseforge, search_modrinth, update_instance_mods, InstalledFile, ModrinthSearchResult,
+    search_curseforge, search_modrinth, toggle_installed_content, update_instance_mods,
+    InstalledFile, ModrinthSearchResult,
 };
 use mojang::{
     download_version_resources, emit_log, ensure_loader_meta, ensure_vanilla_meta,
@@ -107,7 +109,7 @@ fn save_instance_changes(req: UpdateInstanceRequest) -> AppResult<Instance> {
 fn remove_instance(app: AppHandle, id: String) -> AppResult<()> {
     {
         let running = app.state::<RunningState>();
-        if running.0.lock().unwrap().contains(&id) {
+        if running.0.lock().unwrap().contains_key(&id) {
             return Err(error::LauncherError::Message(
                 "Нельзя удалить запущенную сборку".to_string(),
             ));
@@ -138,7 +140,12 @@ fn get_instance_log(id: String) -> AppResult<String> {
 fn get_running_instances(app: AppHandle) -> Vec<String> {
     let running = app.state::<RunningState>();
     let guard = running.0.lock().unwrap();
-    guard.iter().cloned().collect()
+    guard.keys().cloned().collect()
+}
+
+#[tauri::command]
+fn stop_instance(app: AppHandle, instance_id: String) -> AppResult<()> {
+    launch::stop_running_instance(&app, &instance_id)
 }
 
 #[tauri::command]
@@ -460,9 +467,13 @@ async fn download_instance(app: AppHandle, instance_id: String) -> AppResult<Ins
 }
 
 #[tauri::command]
-async fn play_instance(app: AppHandle, instance_id: String) -> AppResult<()> {
+async fn play_instance(
+    app: AppHandle,
+    instance_id: String,
+    quick_play_server: Option<String>,
+) -> AppResult<()> {
     let account = get_active_account()?;
-    launch::launch_instance(&app, &instance_id, &account).await
+    launch::launch_instance(&app, &instance_id, &account, quick_play_server).await
 }
 
 #[tauri::command]
@@ -729,6 +740,43 @@ async fn import_mrpack(
 }
 
 #[tauri::command]
+async fn import_curseforge_zip(
+    app: AppHandle,
+    src_path: String,
+    custom_name: Option<String>,
+) -> AppResult<Instance> {
+    import_instance_curseforge_zip(Some(&app), std::path::Path::new(&src_path), custom_name).await
+}
+
+#[tauri::command]
+fn toggle_inst_content(
+    instance_id: String,
+    project_type: String,
+    filename: String,
+) -> AppResult<bool> {
+    toggle_installed_content(&instance_id, &project_type, &filename)
+}
+
+#[tauri::command]
+fn list_inst_screenshots(id: String) -> AppResult<Vec<ScreenshotEntry>> {
+    list_instance_screenshots(&id)
+}
+
+#[tauri::command]
+fn delete_inst_screenshot(id: String, filename: String) -> AppResult<()> {
+    delete_instance_screenshot(&id, &filename)
+}
+
+#[tauri::command]
+fn open_inst_screenshots_folder(id: String) -> AppResult<()> {
+    let inst = get_instance(&id)?;
+    let dir = inst.path.join("screenshots");
+    std::fs::create_dir_all(&dir)?;
+    tauri_plugin_opener::open_path(dir, None::<&str>)
+        .map_err(|e| error::LauncherError::Message(e.to_string()))
+}
+
+#[tauri::command]
 fn server_update_automation(
     id: String,
     auto_restart_on_crash: bool,
@@ -867,8 +915,14 @@ pub fn run() {
             clone_existing_instance,
             export_mrpack,
             import_mrpack,
+            import_curseforge_zip,
+            toggle_inst_content,
+            list_inst_screenshots,
+            delete_inst_screenshot,
+            open_inst_screenshots_folder,
             get_instance_log,
             get_running_instances,
+            stop_instance,
             open_instance_folder,
             detect_java,
             list_mc_versions,

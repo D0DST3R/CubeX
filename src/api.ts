@@ -16,6 +16,7 @@ import type {
   ModLoader,
   ModrinthSearchResult,
   NetworkInfo,
+  ScreenshotEntry,
   ServerBackupEntry,
   ServerConfig,
   ServerCore,
@@ -67,8 +68,11 @@ export const api = {
     invoke<void>("export_mrpack", { id, destPath }),
   importMrpack: (srcPath: string, customName: string | null) =>
     invoke<Instance>("import_mrpack", { srcPath, customName }),
+  importCurseforgeZip: (srcPath: string, customName: string | null) =>
+    invoke<Instance>("import_curseforge_zip", { srcPath, customName }),
   getInstanceLog: (id: string) => invoke<string>("get_instance_log", { id }),
   getRunningInstances: () => invoke<string[]>("get_running_instances"),
+  stopInstance: (instanceId: string) => invoke<void>("stop_instance", { instanceId }),
   openFolder: (id: string) => invoke<void>("open_instance_folder", { id }),
 
   detectJava: () => invoke<JavaInstallation[]>("detect_java"),
@@ -122,7 +126,8 @@ export const api = {
     invoke<void>("cancel_download", { instanceId }),
   downloadInstance: (instanceId: string) =>
     invoke<Instance>("download_instance", { instanceId }),
-  playInstance: (instanceId: string) => invoke<void>("play_instance", { instanceId }),
+  playInstance: (instanceId: string, quickPlayServer: string | null = null) =>
+    invoke<void>("play_instance", { instanceId, quickPlayServer }),
 
   modrinthSearch: (
     query: string,
@@ -184,6 +189,22 @@ export const api = {
     invoke<void>("restore_inst_backup", { id, filename }),
   deleteInstBackup: (id: string, filename: string) =>
     invoke<void>("delete_inst_backup", { id, filename }),
+  toggleInstContent: (
+    instanceId: string,
+    projectType: "mod" | "resourcepack" | "shader",
+    filename: string
+  ) =>
+    invoke<boolean>("toggle_inst_content", {
+      instanceId,
+      projectType,
+      filename,
+    }),
+  listInstScreenshots: (id: string) =>
+    invoke<ScreenshotEntry[]>("list_inst_screenshots", { id }),
+  deleteInstScreenshot: (id: string, filename: string) =>
+    invoke<void>("delete_inst_screenshot", { id, filename }),
+  openInstScreenshotsFolder: (id: string) =>
+    invoke<void>("open_inst_screenshots_folder", { id }),
 
   listInstanceContent: (
     instanceId: string,

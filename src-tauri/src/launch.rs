@@ -1,6 +1,6 @@
 use chrono::Utc;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -20,7 +20,7 @@ use crate::mojang::{
 };
 
 #[derive(Default)]
-pub struct RunningState(pub Mutex<HashSet<String>>);
+pub struct RunningState(pub Mutex<HashMap<String, u32>>);
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -129,6 +129,7 @@ fn collect_classpath(vanilla: &VersionMeta, extra: Option<&VersionMeta>) -> AppR
 }
 
 pub(crate) async fn pick_or_install_java(
+    app: Option<&AppHandle>,
     preferred: Option<&str>,
     required_major: u32,
 ) -> AppResult<(String, u32)> {
@@ -146,7 +147,7 @@ pub(crate) async fn pick_or_install_java(
         return Ok((exact.path.clone(), exact.major));
     }
 
-    let installed_rt = crate::java::ensure_java_runtime(required_major).await?;
+    let installed_rt = crate::java::ensure_java_runtime(required_major, app).await?;
     Ok((installed_rt.path, installed_rt.major))
 }
 
@@ -191,15 +192,48 @@ fn collect_game_args(
     args
 }
 
+fn supports_quick_play(mc_version: &str) -> bool {
+    let mut parts = mc_version.split('.');
+    let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    major > 1 || minor >= 20
+}
+
+pub fn stop_running_instance(app: &AppHandle, instance_id: &str) -> AppResult<()> {
+    let pid = {
+        let running = app.state::<RunningState>();
+        let guard = running.0.lock().unwrap();
+        guard.get(instance_id).copied()
+    };
+    let Some(pid) = pid else {
+        return Err(LauncherError::Message("Сборка не запущена".to_string()));
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x0800_0000)
+            .output();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = Command::new("kill").args(["-9", &pid.to_string()]).output();
+    }
+    Ok(())
+}
+
 pub async fn launch_instance(
     app: &AppHandle,
     instance_id: &str,
     account: &Account,
+    quick_play_server: Option<String>,
 ) -> AppResult<()> {
     {
         let running = app.state::<RunningState>();
         let guard = running.0.lock().unwrap();
-        if guard.contains(instance_id) {
+        if guard.contains_key(instance_id) {
             return Err(LauncherError::Message(
                 "Эта сборка уже запущена".to_string(),
             ));
@@ -244,7 +278,7 @@ pub async fn launch_instance(
     } else {
         cfg.java_path.as_deref()
     };
-    let (java_bin, found_major) = pick_or_install_java(java_pref, required_java).await?;
+    let (java_bin, found_major) = pick_or_install_java(Some(app), java_pref, required_java).await?;
 
     let sys_ram = crate::config::get_system_memory_mb();
     let memory_mb = if instance.custom_settings {
@@ -396,12 +430,29 @@ pub async fn launch_instance(
     game_args.push("--height".to_string());
     game_args.push(win_h.to_string());
 
+    if let Some(addr) = quick_play_server.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if supports_quick_play(&instance.mc_version) {
+            game_args.push("--quickPlayMultiplayer".to_string());
+            game_args.push(addr.to_string());
+        } else if let Some((host, port)) = addr.rsplit_once(':') {
+            game_args.push("--server".to_string());
+            game_args.push(host.to_string());
+            game_args.push("--port".to_string());
+            game_args.push(port.to_string());
+        } else {
+            game_args.push("--server".to_string());
+            game_args.push(addr.to_string());
+        }
+    }
+
     cmd.args(game_args);
+    let started_at = std::time::Instant::now();
     let mut child = cmd.spawn()?;
+    let child_pid = child.id();
 
     {
         let running = app.state::<RunningState>();
-        running.0.lock().unwrap().insert(instance_id.to_string());
+        running.0.lock().unwrap().insert(instance_id.to_string(), child_pid);
     }
     let _ = app.emit(
         "instance-started",
@@ -409,6 +460,13 @@ pub async fn launch_instance(
             instance_id: instance_id.to_string(),
         },
     );
+
+    let minimize_on_launch = cfg.close_on_launch;
+    if minimize_on_launch {
+        if let Some(win) = app.get_webview_window("main") {
+            let _ = win.minimize();
+        }
+    }
 
     instance.last_played = Some(Utc::now());
     instance.ready = true;
@@ -479,6 +537,21 @@ pub async fn launch_instance(
 
         let running = app_handle.state::<RunningState>();
         running.0.lock().unwrap().remove(&inst_id);
+
+        let elapsed_secs = started_at.elapsed().as_secs();
+        if elapsed_secs > 0 {
+            if let Ok(mut inst) = get_instance(&inst_id) {
+                inst.play_time_seconds = inst.play_time_seconds.saturating_add(elapsed_secs);
+                let _ = save_instance(&inst);
+            }
+        }
+
+        if minimize_on_launch {
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.unminimize();
+                let _ = win.set_focus();
+            }
+        }
 
         let _ = app_handle.emit(
             "instance-exited",

@@ -244,6 +244,23 @@ export function SettingsView({ config, totalRamMb, onConfigChange, onNotify }: P
             />
           </div>
         </div>
+
+        <div className="setting-row">
+          <div className="setting-meta">
+            <div className="setting-label">{tr("Сворачивать лаунчер при запуске игры", "Minimize launcher on game launch")}</div>
+            <div className="setting-hint">{tr("Автоматически сворачивает окно CubeX и возвращает после выхода из игры", "Automatically minimizes CubeX when launching and restores it on exit")}</div>
+          </div>
+          <div className="setting-control">
+            <label className="switch">
+              <input
+                type="checkbox"
+                checked={draft.closeOnLaunch}
+                onChange={(e) => setDraft({ ...draft, closeOnLaunch: e.target.checked })}
+              />
+              <span className="slider" />
+            </label>
+          </div>
+        </div>
       </section>
 
       <section className="settings-section">

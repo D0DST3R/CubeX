@@ -588,7 +588,7 @@ pub async fn ensure_loader_meta(
                 .map(|j| j.major_version)
                 .unwrap_or(17)
                 .max(17);
-            let (java_bin, _) = crate::launch::pick_or_install_java(None, req_java).await?;
+            let (java_bin, _) = crate::launch::pick_or_install_java(None, None, req_java).await?;
 
             let mut cmd = Command::new(&java_bin);
             cmd.arg("-jar")

@@ -17,6 +17,7 @@ import {
   FolderPlus,
   HardDrive,
   Package,
+  Play,
   Plus,
   RotateCcw,
   Save,
@@ -37,6 +38,7 @@ import type {
   CustomCover,
   FirewallConfig,
   InstalledFile,
+  Instance,
   LoaderVersionEntry,
   McVersionEntry,
   ModrinthHit,
@@ -212,6 +214,8 @@ export function ServerPanel({
   const [backups, setBackups] = useState<ServerBackupEntry[]>([]);
   const [backupBusy, setBackupBusy] = useState(false);
   const [updatingSrvContent, setUpdatingSrvContent] = useState(false);
+  const [joinInstances, setJoinInstances] = useState<Instance[]>([]);
+  const [joinInstId, setJoinInstId] = useState<string>("");
 
   const isDraggingServerFile = useFileDrop(
     tab === "files" || tab === "content",
@@ -271,6 +275,11 @@ export function ServerPanel({
 
   useEffect(() => {
     api.getCustomCovers().then(setCustomCovers).catch(() => {});
+    api.getInstances().then((list) => {
+      const ready = list.filter((i) => i.ready);
+      setJoinInstances(ready);
+      if (ready.length > 0) setJoinInstId(ready[0].id);
+    }).catch(() => {});
     api.fetchServerLogs(server.id).then(setLogs).catch(() => {});
     api
       .fetchServerMetrics(server.id)
@@ -1013,6 +1022,38 @@ export function ServerPanel({
                       {c}
                     </button>
                   ))}
+                </div>
+              )}
+
+              {running && joinInstances.length > 0 && (
+                <div className="input-with-btn" style={{ marginTop: 10 }}>
+                  <select
+                    className="styled-select"
+                    value={joinInstId}
+                    onChange={(e) => setJoinInstId(e.target.value)}
+                  >
+                    {joinInstances.map((i) => (
+                      <option key={i.id} value={i.id}>
+                        {i.name} ({i.mcVersion})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={!joinInstId}
+                    onClick={async () => {
+                      try {
+                        await api.playInstance(joinInstId, `127.0.0.1:${server.port}`);
+                        onNotify(tr(`Подключение к 127.0.0.1:${server.port}...`, `Joining 127.0.0.1:${server.port}...`));
+                      } catch (e) {
+                        onNotify(String(e), true);
+                      }
+                    }}
+                  >
+                    <Play size={14} />
+                    {tr("Играть на сервере", "Join server")}
+                  </button>
                 </div>
               )}
             </div>

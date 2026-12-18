@@ -132,7 +132,10 @@ pub fn detect_java_installations() -> Vec<JavaInstallation> {
     found
 }
 
-pub async fn ensure_java_runtime(required_major: u32) -> crate::error::AppResult<JavaInstallation> {
+pub async fn ensure_java_runtime(
+    required_major: u32,
+    app: Option<&tauri::AppHandle>,
+) -> crate::error::AppResult<JavaInstallation> {
     if let Some(found) = detect_java_installations()
         .into_iter()
         .find(|j| j.major == required_major)
@@ -151,6 +154,22 @@ pub async fn ensure_java_runtime(required_major: u32) -> crate::error::AppResult
         .find(|j| j.major == target_major)
     {
         return Ok(found);
+    }
+
+    if let Some(a) = app {
+        use tauri::Emitter;
+        let _ = a.emit(
+            "launch-progress",
+            crate::mojang::LaunchProgressEvent {
+                stage: format!("Скачивание Java {target_major}..."),
+                current: 0,
+                total: 1,
+            },
+        );
+        crate::mojang::emit_log(
+            a,
+            &format!("Установка Java {target_major} (Adoptium JRE)..."),
+        );
     }
 
     let runtimes_dir = crate::config::default_data_dir().join("runtimes");

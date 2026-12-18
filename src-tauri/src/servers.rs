@@ -940,7 +940,7 @@ pub async fn prepare_server_core(app: &AppHandle, server_id: &str) -> AppResult<
                 .map(|j| j.major_version)
                 .unwrap_or(17)
                 .max(17);
-            let (java_bin, _) = pick_or_install_java(None, req_java).await?;
+            let (java_bin, _) = pick_or_install_java(None, None, req_java).await?;
 
             emit_server_log(app, server_id, "[CubeX] Установка серверных библиотек...");
             let mut cmd = Command::new(&java_bin);
@@ -1109,7 +1109,7 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
         .as_ref()
         .map(|j| j.major_version)
         .unwrap_or(8);
-    let (java_bin, _) = pick_or_install_java(None, req_java).await?;
+    let (java_bin, _) = pick_or_install_java(None, None, req_java).await?;
 
     let mut cmd = Command::new(&java_bin);
     cmd.current_dir(&srv.path)

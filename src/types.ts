@@ -72,6 +72,7 @@ export interface Instance {
   gameOptions: GameOptions | null;
   createdAt: string;
   lastPlayed: string | null;
+  playTimeSeconds?: number;
   ready: boolean;
   cover?: string | null;
 }
@@ -158,6 +159,14 @@ export interface ModrinthSearchResult {
 export interface InstalledFile {
   filename: string;
   sizeBytes: number;
+  disabled?: boolean;
+}
+
+export interface ScreenshotEntry {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+  dataUrl: string;
 }
 
 export type ServerCore =
