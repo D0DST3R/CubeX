@@ -77,11 +77,23 @@ pub async fn check_github_update() -> AppResult<UpdateCheckResult> {
     let latest = rel.tag_name.trim_start_matches('v').to_string();
     let has_update = parse_semver(&latest) > parse_semver(&current);
 
+    #[cfg(target_os = "windows")]
     let asset = rel
         .assets
         .iter()
         .find(|a| a.name.ends_with("-setup.exe") || a.name.ends_with(".msi"))
         .or_else(|| rel.assets.iter().find(|a| a.name.ends_with(".exe")));
+    #[cfg(target_os = "linux")]
+    let asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with(".AppImage"))
+        .or_else(|| rel.assets.iter().find(|a| a.name.ends_with(".deb")));
+    #[cfg(target_os = "macos")]
+    let asset = rel
+        .assets
+        .iter()
+        .find(|a| a.name.ends_with(".dmg"));
 
     Ok(UpdateCheckResult {
         current_version: current,
@@ -154,9 +166,24 @@ pub async fn download_and_run_update(download_url: &str, asset_name: &str) -> Ap
             .spawn()?;
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "linux")]
     {
-        Command::new(&dest).spawn()?;
+        if asset_name.ends_with(".AppImage") {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&dest) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&dest, perms);
+            }
+            Command::new(&dest).spawn()?;
+        } else {
+            Command::new("xdg-open").arg(&dest).spawn()?;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg(&dest).spawn()?;
     }
 
     Ok(())

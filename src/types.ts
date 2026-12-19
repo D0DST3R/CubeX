@@ -174,9 +174,14 @@ export type ServerCore =
   | "vanilla"
   | "paper"
   | "purpur"
+  | "folia"
+  | "leaf"
   | "fabric"
+  | "quilt"
   | "forge"
-  | "neoforge";
+  | "neoforge"
+  | "arclight"
+  | "catserver";
 
 export interface ServerConfig {
   id: string;
@@ -355,3 +360,8 @@ export const DEFAULT_GAME_OPTIONS: GameOptions = {
   soundBlock: 1,
   soundAmbient: 1,
 };
+
+export interface CreateFromServerResult {
+  instance: Instance;
+  copiedMods: number;
+}

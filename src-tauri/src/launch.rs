@@ -119,11 +119,12 @@ fn collect_classpath(vanilla: &VersionMeta, extra: Option<&VersionMeta>) -> AppR
         paths.push(client_jar);
     }
 
+    let sep = if cfg!(target_os = "windows") { ";" } else { ":" };
     let joined = paths
         .into_iter()
         .map(|p| p.to_string_lossy().to_string())
         .collect::<Vec<_>>()
-        .join(";");
+        .join(sep);
 
     Ok(joined)
 }
@@ -364,10 +365,13 @@ pub async fn launch_instance(
         assets_dir().join("virtual").join("legacy").to_string_lossy().to_string(),
     );
     vars.insert("library_directory", libraries_dir().to_string_lossy().to_string());
-    vars.insert("classpath_separator", ";".to_string());
+    vars.insert(
+        "classpath_separator",
+        if cfg!(target_os = "windows") { ";" } else { ":" }.to_string(),
+    );
     vars.insert("natives_directory", natives_dir.to_string_lossy().to_string());
     vars.insert("launcher_name", "CubeX".to_string());
-    vars.insert("launcher_version", "0.1.0".to_string());
+    vars.insert("launcher_version", env!("CARGO_PKG_VERSION").to_string());
 
     let main_class = extra
         .as_ref()

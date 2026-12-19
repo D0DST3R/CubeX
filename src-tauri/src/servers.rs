@@ -27,9 +27,14 @@ pub enum ServerCore {
     Vanilla,
     Paper,
     Purpur,
+    Folia,
+    Leaf,
     Fabric,
+    Quilt,
     Forge,
     NeoForge,
+    Arclight,
+    CatServer,
 }
 
 pub const DEFAULT_SERVER_JVM_ARGS: &str =
@@ -260,6 +265,30 @@ pub fn get_system_specs() -> SystemSpecs {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
         if let Ok(out) = cmd.output() {
+            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !txt.is_empty() {
+                gpu_name = txt;
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("sh")
+            .args(["-c", "lspci 2>/dev/null | grep -iE 'vga|3d|display' | head -n 1 | cut -d: -f3"])
+            .output()
+        {
+            let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !txt.is_empty() {
+                gpu_name = txt;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("sh")
+            .args(["-c", "system_profiler SPDisplaysDataType 2>/dev/null | awk -F': ' '/Chipset Model:/{print $2; exit}'"])
+            .output()
+        {
             let txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
             if !txt.is_empty() {
                 gpu_name = txt;
@@ -710,6 +739,239 @@ struct VanillaServerArtifact {
     sha1: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct GhReleaseItem {
+    tag_name: String,
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GhReleaseAsset>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct GhReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+fn gh_releases_cache() -> &'static std::sync::Mutex<HashMap<String, Vec<GhReleaseItem>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Vec<GhReleaseItem>>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+async fn fetch_gh_core_assets(
+    repo: &str,
+    mc: &str,
+    filter_fn: impl Fn(&str, &str) -> bool,
+) -> AppResult<Vec<(String, String, bool)>> {
+    let cached = gh_releases_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(repo).cloned());
+
+    let releases = if let Some(list) = cached {
+        list
+    } else {
+        let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+        let resp = http_client()
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .timeout(std::time::Duration::from_secs(10))
+            .send()
+            .await?;
+        if !resp.status().is_success() {
+            return Ok(Vec::new());
+        }
+        let list: Vec<GhReleaseItem> = resp.json().await.unwrap_or_default();
+        if !list.is_empty() {
+            if let Ok(mut map) = gh_releases_cache().lock() {
+                map.insert(repo.to_string(), list.clone());
+            }
+        }
+        list
+    };
+    let mut out = Vec::new();
+    for rel in releases {
+        for a in rel.assets {
+            if a.name.ends_with(".jar") && filter_fn(&a.name, mc) {
+                let nl = a.name.to_ascii_lowercase();
+                let is_stable = !rel.prerelease
+                    && !nl.contains("snapshot")
+                    && !nl.contains("beta")
+                    && !nl.contains("alpha")
+                    && !nl.contains("rc");
+                let label = format!("{} ({})", a.name.trim_end_matches(".jar"), rel.tag_name);
+                out.push((label, a.browser_download_url, is_stable));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn mark_single_recommended(mut entries: Vec<LoaderVersionEntry>) -> Vec<LoaderVersionEntry> {
+    let mut marked = false;
+    for e in &mut entries {
+        if e.stable && !marked {
+            marked = true;
+        } else {
+            e.stable = false;
+        }
+    }
+    if !marked {
+        if let Some(first) = entries.first_mut() {
+            first.stable = true;
+        }
+    }
+    entries
+}
+
+pub async fn fetch_supported_mc_for_core(core: &ServerCore) -> AppResult<Vec<String>> {
+    if *core == ServerCore::Vanilla {
+        return Ok(Vec::new());
+    }
+    static CORE_SUPPORTED_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<HashMap<String, Vec<String>>>,
+    > = std::sync::OnceLock::new();
+    let cache = CORE_SUPPORTED_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let key = format!("{core:?}");
+    if let Ok(map) = cache.lock() {
+        if let Some(list) = map.get(&key).cloned() {
+            return Ok(list);
+        }
+    }
+
+    let mut set = std::collections::HashSet::new();
+    match core {
+        ServerCore::Vanilla => {}
+        ServerCore::Paper | ServerCore::Folia => {
+            #[derive(Deserialize)]
+            struct FillProject {
+                #[serde(default)]
+                versions: HashMap<String, Vec<String>>,
+            }
+            let proj = if *core == ServerCore::Folia { "folia" } else { "paper" };
+            let url = format!("https://fill.papermc.io/v3/projects/{proj}");
+            if let Ok(resp) = http_client()
+                .get(&url)
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+            {
+                if let Ok(data) = resp.json::<FillProject>().await {
+                    for list in data.versions.into_values() {
+                        for v in list {
+                            set.insert(v);
+                        }
+                    }
+                }
+            }
+        }
+        ServerCore::Purpur => {
+            #[derive(Deserialize)]
+            struct PurpurProj {
+                #[serde(default)]
+                versions: Vec<String>,
+            }
+            if let Ok(resp) = http_client()
+                .get("https://api.purpurmc.org/v2/purpur")
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+            {
+                if let Ok(data) = resp.json::<PurpurProj>().await {
+                    for v in data.versions {
+                        set.insert(v);
+                    }
+                }
+            }
+        }
+        ServerCore::Leaf | ServerCore::Arclight | ServerCore::CatServer => {
+            let repo = match core {
+                ServerCore::Leaf => "Winds-Studio/Leaf",
+                ServerCore::Arclight => "IzzelAliz/Arclight",
+                _ => "Luohuayu/CatServer",
+            };
+            let _ = fetch_gh_core_assets(repo, "", |_, _| false).await;
+            let releases = gh_releases_cache()
+                .lock()
+                .ok()
+                .and_then(|m| m.get(repo).cloned())
+                .unwrap_or_default();
+            for rel in releases {
+                for a in rel.assets {
+                    if !a.name.ends_with(".jar") {
+                        continue;
+                    }
+                    let nl = a.name.to_ascii_lowercase();
+                    match core {
+                        ServerCore::Leaf => {
+                            if let Some(rest) = nl.strip_prefix("leaf-") {
+                                if let Some((mc, _)) = rest.split_once('-') {
+                                    set.insert(mc.to_string());
+                                }
+                            }
+                        }
+                        ServerCore::Arclight => {
+                            for part in nl.trim_end_matches(".jar").split('-') {
+                                if (part.starts_with("1.") || part.starts_with("26."))
+                                    && part.chars().all(|c| c.is_ascii_digit() || c == '.')
+                                {
+                                    set.insert(part.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                        ServerCore::CatServer => {
+                            let mut matched = false;
+                            for part in nl.trim_end_matches(".jar").split('-') {
+                                if (part.starts_with("1.") || part.starts_with("26."))
+                                    && part.chars().all(|c| c.is_ascii_digit() || c == '.')
+                                {
+                                    set.insert(part.to_string());
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                            if !matched && nl.contains("universal") {
+                                set.insert("1.12.2".to_string());
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        ServerCore::Fabric => {
+            if let Ok(v) = crate::mojang::fetch_supported_mc_for_loader(&ModLoader::Fabric).await {
+                set.extend(v);
+            }
+        }
+        ServerCore::Quilt => {
+            if let Ok(v) = crate::mojang::fetch_supported_mc_for_loader(&ModLoader::Quilt).await {
+                set.extend(v);
+            }
+        }
+        ServerCore::Forge => {
+            if let Ok(v) = crate::mojang::fetch_supported_mc_for_loader(&ModLoader::Forge).await {
+                set.extend(v);
+            }
+        }
+        ServerCore::NeoForge => {
+            if let Ok(v) = crate::mojang::fetch_supported_mc_for_loader(&ModLoader::NeoForge).await {
+                set.extend(v);
+            }
+        }
+    }
+
+    let list: Vec<String> = set.into_iter().collect();
+    if !list.is_empty() {
+        if let Ok(mut map) = cache.lock() {
+            map.insert(key, list.clone());
+        }
+    }
+    Ok(list)
+}
+
 pub async fn fetch_server_core_versions(
     core: &ServerCore,
     mc: &str,
@@ -723,28 +985,22 @@ pub async fn fetch_server_core_versions(
             version: mc.to_string(),
             stable: true,
         }]),
-        ServerCore::Paper => {
-            let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{mc}/builds");
+        ServerCore::Paper | ServerCore::Folia => {
+            let proj = if *core == ServerCore::Folia { "folia" } else { "paper" };
+            let url = format!("https://fill.papermc.io/v3/projects/{proj}/versions/{mc}/builds");
             let resp = client.get(&url).send().await?;
             if !resp.status().is_success() {
                 return Ok(Vec::new());
             }
             let builds: Vec<PaperFillBuild> = resp.json().await.unwrap_or_default();
-            let mut found_stable = false;
-            let entries = builds
+            let entries: Vec<LoaderVersionEntry> = builds
                 .into_iter()
-                .map(|b| {
-                    let is_stable = b.channel.as_deref() == Some("STABLE") && !found_stable;
-                    if is_stable {
-                        found_stable = true;
-                    }
-                    LoaderVersionEntry {
-                        version: b.id.to_string(),
-                        stable: is_stable,
-                    }
+                .map(|b| LoaderVersionEntry {
+                    version: b.id.to_string(),
+                    stable: b.channel.as_deref() == Some("STABLE"),
                 })
                 .collect();
-            Ok(entries)
+            Ok(mark_single_recommended(entries))
         }
         ServerCore::Purpur => {
             let url = format!("https://api.purpurmc.org/v2/purpur/{mc}");
@@ -769,9 +1025,47 @@ pub async fn fetch_server_core_versions(
                     }
                 })
                 .collect();
-            Ok(entries)
+            Ok(mark_single_recommended(entries))
+        }
+        ServerCore::Leaf => {
+            let assets = fetch_gh_core_assets("Winds-Studio/Leaf", mc, |name, mc_v| {
+                name.starts_with(&format!("leaf-{mc_v}-"))
+            })
+            .await?;
+            Ok(mark_single_recommended(
+                assets
+                    .into_iter()
+                    .map(|(v, _, s)| LoaderVersionEntry { version: v, stable: s })
+                    .collect(),
+            ))
+        }
+        ServerCore::Arclight => {
+            let assets = fetch_gh_core_assets("IzzelAliz/Arclight", mc, |name, mc_v| {
+                let nl = name.to_ascii_lowercase();
+                nl.starts_with("arclight-") && nl.contains(&format!("-{mc_v}-"))
+            })
+            .await?;
+            Ok(mark_single_recommended(
+                assets
+                    .into_iter()
+                    .map(|(v, _, s)| LoaderVersionEntry { version: v, stable: s })
+                    .collect(),
+            ))
+        }
+        ServerCore::CatServer => {
+            let assets = fetch_gh_core_assets("Luohuayu/CatServer", mc, |name, mc_v| {
+                name.contains(mc_v) || (mc_v == "1.12.2" && name.contains("universal"))
+            })
+            .await?;
+            Ok(mark_single_recommended(
+                assets
+                    .into_iter()
+                    .map(|(v, _, s)| LoaderVersionEntry { version: v, stable: s })
+                    .collect(),
+            ))
         }
         ServerCore::Fabric => fetch_loader_versions(&ModLoader::Fabric, mc).await,
+        ServerCore::Quilt => fetch_loader_versions(&ModLoader::Quilt, mc).await,
         ServerCore::Forge => fetch_loader_versions(&ModLoader::Forge, mc).await,
         ServerCore::NeoForge => fetch_loader_versions(&ModLoader::NeoForge, mc).await,
     }
@@ -982,12 +1276,17 @@ pub async fn prepare_server_core(
             }
             srv.core_version = Some(mc);
         }
-        ServerCore::Paper => {
-            let url = format!("https://fill.papermc.io/v3/projects/paper/versions/{mc}/builds");
+        ServerCore::Paper | ServerCore::Folia => {
+            let (proj, label_name) = if srv.core == ServerCore::Folia {
+                ("folia", "Folia")
+            } else {
+                ("paper", "Paper")
+            };
+            let url = format!("https://fill.papermc.io/v3/projects/{proj}/versions/{mc}/builds");
             let resp = client.get(&url).send().await?;
             if !resp.status().is_success() {
                 return Err(LauncherError::Message(format!(
-                    "Paper не найден для версии Minecraft {mc}"
+                    "{label_name} не найден для версии Minecraft {mc}"
                 )));
             }
             let builds: Vec<PaperFillBuild> = resp.json().await?;
@@ -1003,7 +1302,7 @@ pub async fn prepare_server_core(
                     .find(|b| b.channel.as_deref() == Some("STABLE"))
                     .or_else(|| builds.first())
             }
-            .ok_or_else(|| LauncherError::Message(format!("Нет сборок Paper для {mc}")))?;
+            .ok_or_else(|| LauncherError::Message(format!("Нет сборок {label_name} для {mc}")))?;
 
             let dl_url = chosen
                 .downloads
@@ -1011,7 +1310,7 @@ pub async fn prepare_server_core(
                 .and_then(|d| d.get("server:default"))
                 .map(|d| d.url.clone())
                 .ok_or_else(|| {
-                    LauncherError::Message(format!("Не найдена ссылка на Paper #{}", chosen.id))
+                    LauncherError::Message(format!("Не найдена ссылка на {label_name} #{}", chosen.id))
                 })?;
 
             let dest = srv.path.join("server.jar");
@@ -1021,7 +1320,7 @@ pub async fn prepare_server_core(
             emit_server_log(
                 app,
                 server_id,
-                &format!("[CubeX] Скачивание Paper #{}...", chosen.id),
+                &format!("[CubeX] Скачивание {label_name} #{}...", chosen.id),
             );
             download_server_file(
                 app,
@@ -1029,12 +1328,102 @@ pub async fn prepare_server_core(
                 &client,
                 &dl_url,
                 &dest,
-                &format!("Paper #{}", chosen.id),
+                &format!("{label_name} #{}", chosen.id),
                 cancel_flag.as_ref(),
             )
             .await?;
             srv.core_version = Some(chosen.id.to_string());
             fs::create_dir_all(srv.path.join("plugins"))?;
+        }
+        ServerCore::Leaf | ServerCore::Arclight | ServerCore::CatServer => {
+            let (repo, core_label, is_hybrid): (&str, &str, bool) = match srv.core {
+                ServerCore::Leaf => ("Winds-Studio/Leaf", "Leaf", false),
+                ServerCore::Arclight => ("IzzelAliz/Arclight", "Arclight", true),
+                _ => ("Luohuayu/CatServer", "CatServer", true),
+            };
+            let assets = fetch_gh_core_assets(repo, &mc, |name, mc_v| match srv.core {
+                ServerCore::Leaf => name.starts_with(&format!("leaf-{mc_v}-")),
+                ServerCore::Arclight => {
+                    let nl = name.to_ascii_lowercase();
+                    nl.starts_with("arclight-") && nl.contains(&format!("-{mc_v}-"))
+                }
+                _ => name.contains(mc_v) || (mc_v == "1.12.2" && name.contains("universal")),
+            })
+            .await?;
+            let chosen = srv
+                .core_version
+                .as_deref()
+                .and_then(|req| assets.iter().find(|(lbl, _, _)| lbl == req))
+                .or_else(|| assets.iter().find(|(_, _, stable)| *stable))
+                .or_else(|| assets.first())
+                .ok_or_else(|| {
+                    LauncherError::Message(format!("{core_label} не найден для версии Minecraft {mc}"))
+                })?;
+
+            let dest = srv.path.join("server.jar");
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            emit_server_log(
+                app,
+                server_id,
+                &format!("[CubeX] Скачивание {core_label}: {}...", chosen.0),
+            );
+            download_server_file(
+                app,
+                server_id,
+                &client,
+                &chosen.1,
+                &dest,
+                core_label,
+                cancel_flag.as_ref(),
+            )
+            .await?;
+            srv.core_version = Some(chosen.0.clone());
+            fs::create_dir_all(srv.path.join("plugins"))?;
+            if is_hybrid {
+                fs::create_dir_all(srv.path.join("mods"))?;
+            }
+        }
+        ServerCore::Quilt => {
+            let loaders = fetch_loader_versions(&ModLoader::Quilt, &mc).await?;
+            let loader_ver = srv
+                .core_version
+                .clone()
+                .filter(|v| loaders.iter().any(|l| &l.version == v))
+                .or_else(|| {
+                    loaders
+                        .iter()
+                        .find(|l| l.stable)
+                        .or_else(|| loaders.first())
+                        .map(|l| l.version.clone())
+                })
+                .ok_or_else(|| LauncherError::Message(format!("Quilt не найден для {mc}")))?;
+
+            let dl_url = format!(
+                "https://meta.quiltmc.org/v3/versions/loader/{mc}/{loader_ver}/server/jar"
+            );
+            let dest = srv.path.join("server.jar");
+            if dest.exists() {
+                let _ = fs::remove_file(&dest);
+            }
+            emit_server_log(
+                app,
+                server_id,
+                &format!("[CubeX] Скачивание Quilt Server {loader_ver}..."),
+            );
+            download_server_file(
+                app,
+                server_id,
+                &client,
+                &dl_url,
+                &dest,
+                &format!("Quilt Server {loader_ver}"),
+                cancel_flag.as_ref(),
+            )
+            .await?;
+            srv.core_version = Some(loader_ver);
+            fs::create_dir_all(srv.path.join("mods"))?;
         }
         ServerCore::Purpur => {
             let url = format!("https://api.purpurmc.org/v2/purpur/{mc}");
@@ -1612,6 +2001,11 @@ fn dir_size_bytes(path: &Path) -> u64 {
 }
 
 fn find_win_args_file(dir: &Path) -> Option<PathBuf> {
+    let target_name = if cfg!(target_os = "windows") {
+        "win_args.txt"
+    } else {
+        "unix_args.txt"
+    };
     let lib_root = dir.join("libraries");
     let mut stack = vec![lib_root];
     while let Some(cur) = stack.pop() {
@@ -1620,7 +2014,7 @@ fn find_win_args_file(dir: &Path) -> Option<PathBuf> {
                 let p = entry.path();
                 if p.is_dir() {
                     stack.push(p);
-                } else if p.file_name().and_then(|n| n.to_str()) == Some("win_args.txt") {
+                } else if p.file_name().and_then(|n| n.to_str()) == Some(target_name) {
                     return Some(p);
                 }
             }
@@ -1723,7 +2117,19 @@ pub async fn start_server(app: &AppHandle, server_id: &str) -> AppResult<()> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
-    for var_key in ["SystemRoot", "WINDIR", "PATH", "PATHEXT", "COMSPEC"] {
+    for var_key in [
+        "SystemRoot",
+        "WINDIR",
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "LD_LIBRARY_PATH",
+        "DYLD_LIBRARY_PATH",
+        "TERM",
+    ] {
         if let Ok(val) = std::env::var(var_key) {
             cmd.env(var_key, val);
         }
@@ -2093,7 +2499,7 @@ pub async fn search_server_content(
         return Ok(resp.json().await?);
     }
     match srv.core {
-        ServerCore::Paper | ServerCore::Purpur => {
+        ServerCore::Paper | ServerCore::Purpur | ServerCore::Folia | ServerCore::Leaf | ServerCore::Arclight | ServerCore::CatServer => {
             let mut facets = vec![
                 r#"["project_type:plugin"]"#.to_string(),
                 format!(r#"["versions:{}"]"#, srv.mc_version),
@@ -2119,6 +2525,9 @@ pub async fn search_server_content(
         }
         ServerCore::Fabric => {
             search_modrinth(query, "mod", &srv.mc_version, &ModLoader::Fabric, offset).await
+        }
+        ServerCore::Quilt => {
+            search_modrinth(query, "mod", &srv.mc_version, &ModLoader::Quilt, offset).await
         }
         ServerCore::Forge => {
             search_modrinth(query, "mod", &srv.mc_version, &ModLoader::Forge, offset).await
@@ -2160,9 +2569,12 @@ pub async fn install_server_content(
         (server_datapacks_dir(&srv), None)
     } else {
         match srv.core {
-            ServerCore::Paper => (srv.path.join("plugins"), Some(r#"["paper","spigot","bukkit"]"#)),
+            ServerCore::Paper | ServerCore::Folia | ServerCore::Leaf | ServerCore::Arclight | ServerCore::CatServer => {
+                (srv.path.join("plugins"), Some(r#"["paper","spigot","bukkit"]"#))
+            }
             ServerCore::Purpur => (srv.path.join("plugins"), Some(r#"["purpur","paper","spigot"]"#)),
             ServerCore::Fabric => (srv.path.join("mods"), Some(r#"["fabric"]"#)),
+            ServerCore::Quilt => (srv.path.join("mods"), Some(r#"["quilt","fabric"]"#)),
             ServerCore::Forge => (srv.path.join("mods"), Some(r#"["forge"]"#)),
             ServerCore::NeoForge => (srv.path.join("mods"), Some(r#"["neoforge"]"#)),
             ServerCore::Vanilla => {
@@ -2211,7 +2623,7 @@ pub fn list_server_content(
         server_datapacks_dir(&srv)
     } else {
         let folder = match srv.core {
-            ServerCore::Paper | ServerCore::Purpur => "plugins",
+            ServerCore::Paper | ServerCore::Purpur | ServerCore::Folia | ServerCore::Leaf | ServerCore::Arclight | ServerCore::CatServer => "plugins",
             _ => "mods",
         };
         srv.path.join(folder)
@@ -2246,7 +2658,7 @@ pub fn remove_server_content(
         server_datapacks_dir(&srv).join(filename)
     } else {
         let folder = match srv.core {
-            ServerCore::Paper | ServerCore::Purpur => "plugins",
+            ServerCore::Paper | ServerCore::Purpur | ServerCore::Folia | ServerCore::Leaf | ServerCore::Arclight | ServerCore::CatServer => "plugins",
             _ => "mods",
         };
         srv.path.join(folder).join(filename)
@@ -2260,9 +2672,12 @@ pub fn remove_server_content(
 pub async fn update_server_content(server_id: &str) -> AppResult<u32> {
     let srv = get_server(server_id)?;
     let (dir, loaders): (PathBuf, Vec<&str>) = match srv.core {
-        ServerCore::Paper => (srv.path.join("plugins"), vec!["paper", "spigot", "bukkit"]),
+        ServerCore::Paper | ServerCore::Folia | ServerCore::Leaf | ServerCore::Arclight | ServerCore::CatServer => {
+            (srv.path.join("plugins"), vec!["paper", "spigot", "bukkit"])
+        }
         ServerCore::Purpur => (srv.path.join("plugins"), vec!["purpur", "paper", "spigot"]),
         ServerCore::Fabric => (srv.path.join("mods"), vec!["fabric"]),
+        ServerCore::Quilt => (srv.path.join("mods"), vec!["quilt", "fabric"]),
         ServerCore::Forge => (srv.path.join("mods"), vec!["forge"]),
         ServerCore::NeoForge => (srv.path.join("mods"), vec!["neoforge"]),
         ServerCore::Vanilla => return Ok(0),
@@ -2291,8 +2706,8 @@ pub fn copy_local_file_to_server_content(
         server_datapacks_dir(&srv)
     } else {
         match srv.core {
-            ServerCore::Paper | ServerCore::Purpur => srv.path.join("plugins"),
-            ServerCore::Fabric | ServerCore::Forge | ServerCore::NeoForge => srv.path.join("mods"),
+            ServerCore::Paper | ServerCore::Purpur | ServerCore::Folia | ServerCore::Leaf | ServerCore::Arclight | ServerCore::CatServer => srv.path.join("plugins"),
+            ServerCore::Fabric | ServerCore::Quilt | ServerCore::Forge | ServerCore::NeoForge => srv.path.join("mods"),
             ServerCore::Vanilla => {
                 return Err(LauncherError::Message(
                     "Vanilla-сервер не поддерживает моды и плагины".to_string(),
@@ -2303,4 +2718,74 @@ pub fn copy_local_file_to_server_content(
     fs::create_dir_all(&dir)?;
     fs::copy(src, dir.join(filename))?;
     Ok(filename.to_string())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateFromServerResult {
+    pub instance: crate::instances::Instance,
+    pub copied_mods: u32,
+}
+
+pub fn create_instance_from_server(
+    server_id: &str,
+    custom_name: Option<String>,
+) -> AppResult<CreateFromServerResult> {
+    let srv = get_server(server_id)?;
+    let (loader, loader_version, is_modded) = match srv.core {
+        ServerCore::Fabric => (ModLoader::Fabric, srv.core_version.clone(), true),
+        ServerCore::Quilt => (ModLoader::Quilt, srv.core_version.clone(), true),
+        ServerCore::Forge => (ModLoader::Forge, srv.core_version.clone(), true),
+        ServerCore::NeoForge => (ModLoader::NeoForge, srv.core_version.clone(), true),
+        ServerCore::Arclight => (ModLoader::Forge, None, true),
+        ServerCore::CatServer => (ModLoader::Forge, None, true),
+        ServerCore::Vanilla | ServerCore::Paper | ServerCore::Purpur | ServerCore::Folia | ServerCore::Leaf => {
+            (ModLoader::Vanilla, None, false)
+        }
+    };
+    let inst_name = custom_name
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{} (Client)", srv.name));
+
+    let instance = crate::instances::create_instance(crate::instances::CreateInstanceRequest {
+        name: inst_name,
+        mc_version: srv.mc_version.clone(),
+        loader,
+        loader_version,
+        custom_settings: false,
+        custom_dir: None,
+        memory_mb: None,
+        jvm_args: None,
+        java_path: None,
+        window_width: None,
+        window_height: None,
+        game_options: None,
+        cover: srv.cover.clone(),
+    })?;
+
+    let mut copied_mods: u32 = 0;
+    if is_modded {
+        let src_mods = srv.path.join("mods");
+        if src_mods.is_dir() {
+            let dst_mods = instance.path.join("mods");
+            fs::create_dir_all(&dst_mods)?;
+            for entry in fs::read_dir(&src_mods)? {
+                let entry = entry?;
+                let p = entry.path();
+                if p.is_file() {
+                    let fname = entry.file_name();
+                    let lower = fname.to_string_lossy().to_ascii_lowercase();
+                    if lower.ends_with(".jar") {
+                        fs::copy(&p, dst_mods.join(&fname))?;
+                        copied_mods += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(CreateFromServerResult {
+        instance,
+        copied_mods,
+    })
 }

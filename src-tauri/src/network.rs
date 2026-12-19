@@ -66,37 +66,57 @@ struct ServerFwRuntime {
 #[derive(Default)]
 pub struct FirewallManagerState(Mutex<HashMap<String, ServerFwRuntime>>);
 
+static CACHED_LAN_IP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn detect_lan_ip_blocking() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = std::process::Command::new("powershell");
+        cmd.args([
+            "-NoProfile",
+            "-Command",
+            "Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' -and $_.InterfaceAlias -notmatch 'Radmin|Hamachi|ZeroTier|Tailscale|WireGuard|OpenVPN|vEthernet|Hyper-V|WSL|VirtualBox|VMware|TAP|TUN|xray|sing-box|Loopback' } | ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1",
+        ]);
+        cmd.creation_flags(0x08000000);
+        if let Ok(out) = cmd.output() {
+            let ip = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !ip.is_empty() && ip.parse::<IpAddr>().is_ok() {
+                return ip;
+            }
+        }
+    }
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                return addr.ip().to_string();
+            }
+        }
+    }
+    "127.0.0.1".to_string()
+}
+
+pub fn warmup_lan_ip() {
+    std::thread::spawn(|| {
+        let ip = detect_lan_ip_blocking();
+        let _ = CACHED_LAN_IP.set(ip);
+    });
+}
+
 pub fn get_local_lan_ip() -> String {
-    static CACHED_LAN_IP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    CACHED_LAN_IP
-        .get_or_init(|| {
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                let mut cmd = std::process::Command::new("powershell");
-                cmd.args([
-                    "-NoProfile",
-                    "-Command",
-                    "Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' -and $_.InterfaceAlias -notmatch 'Radmin|Hamachi|ZeroTier|Tailscale|WireGuard|OpenVPN|vEthernet|Hyper-V|WSL|VirtualBox|VMware|TAP|TUN|xray|sing-box|Loopback' } | ForEach-Object { $_.IPv4Address.IPAddress } | Select-Object -First 1",
-                ]);
-                cmd.creation_flags(0x08000000);
-                if let Ok(out) = cmd.output() {
-                    let ip = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if !ip.is_empty() && ip.parse::<IpAddr>().is_ok() {
-                        return ip;
-                    }
-                }
+    if let Some(ip) = CACHED_LAN_IP.get() {
+        return ip.clone();
+    }
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(addr) = sock.local_addr() {
+                let ip = addr.ip().to_string();
+                let _ = CACHED_LAN_IP.set(ip.clone());
+                return ip;
             }
-            if let Ok(sock) = UdpSocket::bind("0.0.0.0:0") {
-                if sock.connect("8.8.8.8:80").is_ok() {
-                    if let Ok(addr) = sock.local_addr() {
-                        return addr.ip().to_string();
-                    }
-                }
-            }
-            "127.0.0.1".to_string()
-        })
-        .clone()
+        }
+    }
+    "127.0.0.1".to_string()
 }
 
 fn default_firewall_config(server_port: u16) -> FirewallConfig {

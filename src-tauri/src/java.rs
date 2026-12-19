@@ -58,15 +58,28 @@ pub fn probe_java(path: &Path) -> Option<JavaInstallation> {
     })
 }
 
+fn java_bin_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "javaw.exe"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "java"
+    }
+}
+
 pub fn detect_java_installations() -> Vec<JavaInstallation> {
     let mut candidates: HashSet<PathBuf> = HashSet::new();
+    let bin_name = java_bin_name();
 
     if let Ok(java_home) = std::env::var("JAVA_HOME") {
-        let bin = PathBuf::from(java_home).join("bin").join("javaw.exe");
+        let bin = PathBuf::from(java_home).join("bin").join(bin_name);
         candidates.insert(bin);
     }
 
-    let search_roots = [
+    #[cfg(target_os = "windows")]
+    let search_roots: &[&str] = &[
         r"C:\Program Files\Java",
         r"C:\Program Files\Eclipse Adoptium",
         r"C:\Program Files\AdoptOpenJDK",
@@ -75,14 +88,39 @@ pub fn detect_java_installations() -> Vec<JavaInstallation> {
         r"C:\Program Files\BellSoft",
         r"C:\Program Files\Amazon Corretto",
     ];
+    #[cfg(target_os = "linux")]
+    let search_roots: &[&str] = &[
+        "/usr/lib/jvm",
+        "/usr/java",
+        "/opt",
+        "/usr/lib64/jvm",
+    ];
+    #[cfg(target_os = "macos")]
+    let search_roots: &[&str] = &[
+        "/Library/Java/JavaVirtualMachines",
+        "/opt/homebrew/opt",
+        "/usr/local/opt",
+    ];
 
     for root in search_roots {
         let root_path = Path::new(root);
         if let Ok(entries) = std::fs::read_dir(root_path) {
             for entry in entries.flatten() {
-                let javaw = entry.path().join("bin").join("javaw.exe");
-                if javaw.exists() {
-                    candidates.insert(javaw);
+                let p = entry.path();
+                let bin = p.join("bin").join(bin_name);
+                if bin.exists() {
+                    candidates.insert(bin);
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    let mac_bin = p.join("Contents").join("Home").join("bin").join(bin_name);
+                    if mac_bin.exists() {
+                        candidates.insert(mac_bin);
+                    }
+                    let brew_bin = p.join("libexec").join("openjdk.jdk").join("Contents").join("Home").join("bin").join(bin_name);
+                    if brew_bin.exists() {
+                        candidates.insert(brew_bin);
+                    }
                 }
             }
         }
@@ -92,27 +130,43 @@ pub fn detect_java_installations() -> Vec<JavaInstallation> {
     if let Ok(entries) = std::fs::read_dir(&runtimes_dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            let direct = p.join("bin").join("javaw.exe");
+            let direct = p.join("bin").join(bin_name);
             if direct.exists() {
                 candidates.insert(direct);
             } else if let Ok(sub) = std::fs::read_dir(&p) {
                 for s in sub.flatten() {
-                    let nested = s.path().join("bin").join("javaw.exe");
+                    let sp = s.path();
+                    let nested = sp.join("bin").join(bin_name);
                     if nested.exists() {
                         candidates.insert(nested);
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        let mac_nested = sp.join("Contents").join("Home").join("bin").join(bin_name);
+                        if mac_nested.exists() {
+                            candidates.insert(mac_nested);
+                        }
                     }
                 }
             }
         }
     }
 
-    let mut where_cmd = Command::new("where");
-    where_cmd.arg("javaw");
     #[cfg(target_os = "windows")]
-    {
+    let mut where_cmd = {
         use std::os::windows::process::CommandExt;
-        where_cmd.creation_flags(0x08000000);
-    }
+        let mut c = Command::new("where");
+        c.arg("javaw");
+        c.creation_flags(0x08000000);
+        c
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut where_cmd = {
+        let mut c = Command::new("which");
+        c.arg("-a").arg("java");
+        c
+    };
+
     if let Ok(output) = where_cmd.output() {
         let text = String::from_utf8_lossy(&output.stdout);
         for line in text.lines() {
@@ -172,47 +226,95 @@ pub async fn ensure_java_runtime(
         );
     }
 
+    let os_slug = if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "mac"
+    } else {
+        "linux"
+    };
+    let arch_slug = if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        "x64"
+    };
+
     let runtimes_dir = crate::config::default_data_dir().join("runtimes");
     let dest_dir = runtimes_dir.join(format!("java-{target_major}"));
-    let zip_path = runtimes_dir.join(format!("jre-{target_major}.zip"));
     std::fs::create_dir_all(&dest_dir)?;
 
     let url = format!(
-        "https://api.adoptium.net/v3/binary/latest/{target_major}/ga/windows/x64/jre/hotspot/normal/eclipse"
+        "https://api.adoptium.net/v3/binary/latest/{target_major}/ga/{os_slug}/{arch_slug}/jre/hotspot/normal/eclipse"
     );
     let client = crate::mojang::http_client();
-    crate::mojang::download_file(&client, &url, &zip_path, None).await?;
 
-    let zip_file = std::fs::File::open(&zip_path)?;
-    let mut archive = zip::ZipArchive::new(zip_file)?;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
-            continue;
-        };
-        let mut comps = rel.components();
-        let _root = comps.next();
-        let stripped: PathBuf = comps.collect();
-        if stripped.as_os_str().is_empty() {
-            continue;
-        }
-        let out_path = dest_dir.join(&stripped);
-        if entry.is_dir() {
-            std::fs::create_dir_all(&out_path)?;
-        } else {
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent)?;
+    #[cfg(target_os = "windows")]
+    {
+        let zip_path = runtimes_dir.join(format!("jre-{target_major}.zip"));
+        crate::mojang::download_file(&client, &url, &zip_path, None).await?;
+
+        let zip_file = std::fs::File::open(&zip_path)?;
+        let mut archive = zip::ZipArchive::new(zip_file)?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            let Some(rel) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+                continue;
+            };
+            let mut comps = rel.components();
+            let _root = comps.next();
+            let stripped: PathBuf = comps.collect();
+            if stripped.as_os_str().is_empty() {
+                continue;
             }
-            let mut out_f = std::fs::File::create(&out_path)?;
-            std::io::copy(&mut entry, &mut out_f)?;
+            let out_path = dest_dir.join(&stripped);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&out_path)?;
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut out_f = std::fs::File::create(&out_path)?;
+                std::io::copy(&mut entry, &mut out_f)?;
+            }
+        }
+        let _ = std::fs::remove_file(&zip_path);
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let tar_path = runtimes_dir.join(format!("jre-{target_major}.tar.gz"));
+        crate::mojang::download_file(&client, &url, &tar_path, None).await?;
+        let status = Command::new("tar")
+            .arg("-xzf")
+            .arg(&tar_path)
+            .arg("-C")
+            .arg(&dest_dir)
+            .arg("--strip-components=1")
+            .status()?;
+        let _ = std::fs::remove_file(&tar_path);
+        if !status.success() {
+            return Err(crate::error::LauncherError::Message(format!(
+                "Не удалось распаковать архив Java {target_major}"
+            )));
         }
     }
-    let _ = std::fs::remove_file(&zip_path);
 
-    let javaw = dest_dir.join("bin").join("javaw.exe");
-    probe_java(&javaw).ok_or_else(|| {
-        crate::error::LauncherError::Message(format!(
-            "Не удалось установить Java {target_major}"
-        ))
-    })
+    let java_bin = dest_dir.join("bin").join(java_bin_name());
+    if let Some(found) = probe_java(&java_bin) {
+        return Ok(found);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mac_bin = dest_dir
+            .join("Contents")
+            .join("Home")
+            .join("bin")
+            .join(java_bin_name());
+        if let Some(found) = probe_java(&mac_bin) {
+            return Ok(found);
+        }
+    }
+    Err(crate::error::LauncherError::Message(format!(
+        "Не удалось установить Java {target_major}"
+    )))
 }

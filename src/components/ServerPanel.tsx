@@ -16,6 +16,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Layers,
   Package,
   Play,
   Plus,
@@ -151,10 +152,15 @@ const MINIMAL_JVM = "-XX:+UseG1GC";
 const CORES: { id: ServerCore; label: string }[] = [
   { id: "paper", label: "Paper" },
   { id: "purpur", label: "Purpur" },
+  { id: "folia", label: "Folia" },
+  { id: "leaf", label: "Leaf" },
   { id: "vanilla", label: "Vanilla" },
   { id: "fabric", label: "Fabric" },
+  { id: "quilt", label: "Quilt" },
   { id: "forge", label: "Forge" },
   { id: "neoforge", label: "NeoForge" },
+  { id: "arclight", label: "Arclight" },
+  { id: "catserver", label: "CatServer" },
 ];
 
 function formatUptime(sec: number): string {
@@ -289,6 +295,29 @@ export function ServerPanel({
   const [fwIp, setFwIp] = useState<string>("");
   const [fwIpAction, setFwIpAction] = useState<"allow" | "block">("block");
   const [fwIpNote, setFwIpNote] = useState<string>("");
+
+  const [creatingClient, setCreatingClient] = useState(false);
+
+  const handleCreateClientInstance = async () => {
+    setCreatingClient(true);
+    try {
+      const res = await api.createClientFromServer(server.id);
+      const modsInfo =
+        res.copiedMods > 0
+          ? tr(` (скопировано модов: ${res.copiedMods})`, ` (mods copied: ${res.copiedMods})`)
+          : "";
+      onNotify(
+        tr(
+          `Создана сборка «${res.instance.name}» во вкладке «Сборки»${modsInfo}`,
+          `Created instance "${res.instance.name}" in Instances${modsInfo}`
+        )
+      );
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setCreatingClient(false);
+    }
+  };
 
   useEffect(() => {
     api.getCustomCovers().then(setCustomCovers).catch(() => {});
@@ -747,8 +776,46 @@ export function ServerPanel({
     }
   };
 
-  const releaseVersions = mcVersions.filter((v) => v.type === "release");
-  const isPluginCore = server.core === "paper" || server.core === "purpur";
+  const [supportedMcSet, setSupportedMcSet] = useState<Set<string> | null>(null);
+
+  useEffect(() => {
+    if (nextCore === "vanilla") {
+      setSupportedMcSet(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listSupportedMcForCore(nextCore)
+      .then((list) => {
+        if (cancelled) return;
+        const nextSet = list.length > 0 ? new Set(list) : null;
+        setSupportedMcSet(nextSet);
+        if (nextSet && !nextSet.has(nextVersion)) {
+          const valid = mcVersions.find((v) => v.type === "release" && nextSet.has(v.id));
+          if (valid) {
+            setNextVersion(valid.id);
+          } else {
+            const first = list.slice().sort().reverse()[0];
+            if (first) setNextVersion(first);
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSupportedMcSet(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [nextCore, mcVersions.length]);
+
+  const releaseVersions = mcVersions.filter(
+    (v) => v.type === "release" && (supportedMcSet ? supportedMcSet.has(v.id) : true)
+  );
+  const isPluginCore =
+    server.core === "paper" ||
+    server.core === "purpur" ||
+    server.core === "folia" ||
+    server.core === "leaf";
   const ramPct = Math.min(100, Math.round((metrics.ramUsedMb / Math.max(1, server.memoryMb)) * 100));
   const diskLimitMb = server.diskLimitGb * 1024;
   const diskPct = Math.min(100, Math.round((metrics.diskUsedMb / Math.max(1, diskLimitMb)) * 100));
@@ -2554,6 +2621,28 @@ export function ServerPanel({
               <span className="value-badge mono">
                 {netInfo.localIp}:{server.port}
               </span>
+            </div>
+            <div className="setting-row">
+              <div className="setting-meta">
+                <div className="setting-label">{tr("Сборка для входа на сервер", "Client instance to join")}</div>
+                <div className="setting-hint">
+                  {tr(
+                    "Создаёт клиентскую сборку той же версии и копирует моды сервера",
+                    "Creates a matching client instance and copies server mods"
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn"
+                disabled={creatingClient}
+                onClick={handleCreateClientInstance}
+              >
+                <Layers size={14} />
+                {creatingClient
+                  ? tr("Создание...", "Creating...")
+                  : tr("Создать сборку для входа", "Create client instance")}
+              </button>
             </div>
           </div>
 

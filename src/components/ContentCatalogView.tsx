@@ -88,9 +88,9 @@ export function ContentCatalogView({ onNotify }: Props) {
       setSearching(true);
     }
     try {
-      const useCf = mode !== "modpack" && source === "curseforge";
+      const useCf = source === "curseforge";
       const res = useCf
-        ? await api.curseforgeSearch(q.trim(), mode as "mod" | "resourcepack" | "shader", offset)
+        ? await api.curseforgeSearch(q.trim(), mode, offset)
         : await api.modrinthSearch(
             q.trim(),
             mode,
@@ -113,10 +113,6 @@ export function ContentCatalogView({ onNotify }: Props) {
   };
 
   useEffect(() => {
-    if (mode === "modpack" && source === "curseforge") {
-      setSource("modrinth");
-      return;
-    }
     if (mode === "modpack" || selectedInstance) {
       fetchPage(selectedInstance, query, 0, false);
     } else {
@@ -156,7 +152,9 @@ export function ContentCatalogView({ onNotify }: Props) {
         setModpackModalTitle(hit.title);
         setModpackDone(false);
         setModpackSteps([tr(`Подготовка к установке «${hit.title}»...`, `Preparing "${hit.title}"...`)]);
-        const created = await api.modrinthInstallModpack(hit.projectId, hit.iconUrl);
+        const created = hit.projectId.startsWith("cf:")
+          ? await api.curseforgeInstallModpack(hit.projectId, hit.iconUrl)
+          : await api.modrinthInstallModpack(hit.projectId, hit.iconUrl);
         if (modpackCancelledRef.current) return;
         setInstances((prev) => [created, ...prev]);
         setInstalledKeys((prev) => [...prev, `modpack:${hit.projectId}`]);
@@ -247,24 +245,22 @@ export function ContentCatalogView({ onNotify }: Props) {
               {tr("Сборки", "Modpacks")}
             </button>
           </div>
-          {mode !== "modpack" && (
-            <div className="segmented">
-              <button
-                type="button"
-                className={`seg-btn ${source === "modrinth" ? "active" : ""}`}
-                onClick={() => setSource("modrinth")}
-              >
-                Modrinth
-              </button>
-              <button
-                type="button"
-                className={`seg-btn ${source === "curseforge" ? "active" : ""}`}
-                onClick={() => setSource("curseforge")}
-              >
-                CurseForge
-              </button>
-            </div>
-          )}
+          <div className="segmented">
+            <button
+              type="button"
+              className={`seg-btn ${source === "modrinth" ? "active" : ""}`}
+              onClick={() => setSource("modrinth")}
+            >
+              Modrinth
+            </button>
+            <button
+              type="button"
+              className={`seg-btn ${source === "curseforge" ? "active" : ""}`}
+              onClick={() => setSource("curseforge")}
+            >
+              CurseForge
+            </button>
+          </div>
         </div>
       </div>
 

@@ -24,10 +24,15 @@ interface Props {
 const CORES: { id: ServerCore; label: string }[] = [
   { id: "paper", label: "Paper" },
   { id: "purpur", label: "Purpur" },
+  { id: "folia", label: "Folia" },
+  { id: "leaf", label: "Leaf" },
   { id: "vanilla", label: "Vanilla" },
   { id: "fabric", label: "Fabric" },
+  { id: "quilt", label: "Quilt" },
   { id: "forge", label: "Forge" },
   { id: "neoforge", label: "NeoForge" },
+  { id: "arclight", label: "Arclight" },
+  { id: "catserver", label: "CatServer" },
 ];
 
 export function ServersView({ onNotify }: Props) {
@@ -44,6 +49,7 @@ export function ServersView({ onNotify }: Props) {
     freeDiskGb: 100,
   });
   const [mcVersions, setMcVersions] = useState<McVersionEntry[]>([]);
+  const [supportedMcSet, setSupportedMcSet] = useState<Set<string> | null>(null);
 
   const [showCreate, setShowCreate] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<ServerConfig | null>(null);
@@ -120,6 +126,37 @@ export function ServersView({ onNotify }: Props) {
   useEffect(() => {
     setupEndRef.current?.scrollIntoView({ behavior: "auto" });
   }, [setupLogs]);
+
+  useEffect(() => {
+    if (!showCreate) return;
+    if (core === "vanilla") {
+      setSupportedMcSet(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listSupportedMcForCore(core)
+      .then((list) => {
+        if (cancelled) return;
+        const nextSet = list.length > 0 ? new Set(list) : null;
+        setSupportedMcSet(nextSet);
+        if (nextSet && !nextSet.has(mcVersion)) {
+          const valid = mcVersions.find((v) => v.type === "release" && nextSet.has(v.id));
+          if (valid) {
+            setMcVersion(valid.id);
+          } else {
+            const first = list.slice().sort().reverse()[0];
+            if (first) setMcVersion(first);
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSupportedMcSet(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreate, core, mcVersions.length]);
 
   useEffect(() => {
     if (!showCreate) return;
@@ -248,7 +285,9 @@ export function ServersView({ onNotify }: Props) {
   const totalRamGb = Math.max(2, Math.floor((specs.totalRamMb / 1024) * 2) / 2);
   const memGb = Math.max(1, Math.min(totalRamGb, Math.round((memoryMb / 1024) * 2) / 2));
   const maxDiskGb = Math.max(5, Math.min(2000, specs.freeDiskGb));
-  const releaseVersions = mcVersions.filter((v) => v.type === "release");
+  const releaseVersions = mcVersions.filter(
+    (v) => v.type === "release" && (supportedMcSet ? supportedMcSet.has(v.id) : true)
+  );
 
   return (
     <div className="view-container">

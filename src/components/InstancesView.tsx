@@ -100,6 +100,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   const [previewShot, setPreviewShot] = useState<ScreenshotEntry | null>(null);
 
   const [mcVersions, setMcVersions] = useState<McVersionEntry[]>([]);
+  const [supportedMcSet, setSupportedMcSet] = useState<Set<string> | null>(null);
   const [onlyReleases, setOnlyReleases] = useState(true);
   const [loaderVersions, setLoaderVersions] = useState<LoaderVersionEntry[]>([]);
   const [loadingLoaders, setLoadingLoaders] = useState(false);
@@ -592,8 +593,38 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
     }
   };
 
-  const filteredVersions = mcVersions.filter((v) =>
-    onlyReleases ? v.type === "release" : true
+  useEffect(() => {
+    if (!showCreate) return;
+    if (loader === "vanilla") {
+      setSupportedMcSet(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .listSupportedMcForLoader(loader)
+      .then((list) => {
+        if (cancelled) return;
+        const nextSet = list.length > 0 ? new Set(list) : null;
+        setSupportedMcSet(nextSet);
+        if (nextSet && !nextSet.has(mcVersion)) {
+          const valid = mcVersions.find(
+            (v) => (onlyReleases ? v.type === "release" : true) && nextSet.has(v.id)
+          );
+          if (valid) setMcVersion(valid.id);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setSupportedMcSet(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showCreate, loader, mcVersions.length]);
+
+  const filteredVersions = mcVersions.filter(
+    (v) =>
+      (onlyReleases ? v.type === "release" : true) &&
+      (supportedMcSet ? supportedMcSet.has(v.id) : true)
   );
 
   const totalRamGb = Math.max(2, Math.floor((totalRamMb / 1024) * 2) / 2);

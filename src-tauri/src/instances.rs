@@ -1072,6 +1072,7 @@ pub async fn import_instance_curseforge_zip(
     app: Option<&tauri::AppHandle>,
     src_path: &Path,
     custom_name: Option<String>,
+    cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
 ) -> AppResult<Instance> {
     use futures_util::stream::{self, StreamExt};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1083,6 +1084,16 @@ pub async fn import_instance_curseforge_zip(
             let _ = a.emit("modpack-install-log", msg);
         }
     };
+    let is_cancelled = || {
+        cancel_flag
+            .as_ref()
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false)
+    };
+
+    if is_cancelled() {
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+    }
 
     emit_step("Чтение архива CurseForge (.zip)...".to_string());
     let file = fs::File::open(src_path)?;
@@ -1155,6 +1166,11 @@ pub async fn import_instance_curseforge_zip(
 
     emit_step(format!("Распаковка overrides в «{}»...", inst.name));
     for i in 0..archive.len() {
+        if is_cancelled() {
+            let _ = fs::remove_dir_all(&inst.path);
+            let _ = delete_instance(&inst.id);
+            return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+        }
         let mut entry = archive.by_index(i)?;
         let Some(rel_path) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
             continue;
@@ -1177,6 +1193,12 @@ pub async fn import_instance_curseforge_zip(
         }
     }
 
+    if is_cancelled() {
+        let _ = fs::remove_dir_all(&inst.path);
+        let _ = delete_instance(&inst.id);
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+    }
+
     let mods_dir = inst.path.join("mods");
     fs::create_dir_all(&mods_dir)?;
 
@@ -1186,6 +1208,7 @@ pub async fn import_instance_curseforge_zip(
     let client = crate::mojang::http_client();
     let counter = Arc::new(AtomicUsize::new(0));
     let app_opt = app.cloned();
+    let cancel_shared = cancel_flag.clone();
 
     let results: Vec<AppResult<()>> = stream::iter(manifest.files)
         .map(|f| {
@@ -1193,35 +1216,90 @@ pub async fn import_instance_curseforge_zip(
             let mods_dir = mods_dir.clone();
             let counter = Arc::clone(&counter);
             let app_opt = app_opt.clone();
+            let cancel_shared = cancel_shared.clone();
             async move {
+                if cancel_shared
+                    .as_ref()
+                    .map(|c| c.load(Ordering::Relaxed))
+                    .unwrap_or(false)
+                {
+                    return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+                }
+
                 let mut fname = format!("{}-{}.jar", f.project_id, f.file_id);
                 let mut ok = false;
 
-                let widget_url = format!("https://api.cfwidget.com/{}", f.project_id);
-                if let Ok(resp) = client.get(&widget_url).send().await {
+                #[derive(Deserialize)]
+                struct CtSingleFileResp {
+                    data: CtSingleFile,
+                }
+                #[derive(Deserialize)]
+                struct CtSingleFile {
+                    #[serde(rename = "fileName")]
+                    file_name: String,
+                    #[serde(rename = "downloadUrl")]
+                    download_url: Option<String>,
+                }
+
+                let ct_url = format!(
+                    "https://api.curse.tools/v1/mods/{}/files/{}",
+                    f.project_id, f.file_id
+                );
+                let mut dl_url: Option<String> = None;
+                if let Ok(resp) = client
+                    .get(&ct_url)
+                    .timeout(std::time::Duration::from_secs(10))
+                    .send()
+                    .await
+                {
                     if resp.status().is_success() {
-                        if let Ok(proj) = resp.json::<CfWidgetProject>().await {
-                            if let Some(files) = proj.files {
-                                if let Some(found) = files.into_iter().find(|x| x.id == f.file_id) {
-                                    if crate::mojang::is_safe_segment(&found.name) {
-                                        fname = found.name;
-                                        let hi = f.file_id / 1000;
-                                        let lo = f.file_id % 1000;
-                                        let cdn_url = format!(
-                                            "https://mediafilez.forgecdn.net/files/{hi}/{lo}/{fname}"
-                                        );
-                                        let dest = mods_dir.join(&fname);
-                                        if crate::mojang::download_file(&client, &cdn_url, &dest, None)
-                                            .await
-                                            .is_ok()
-                                        {
-                                            ok = true;
-                                        }
-                                    }
-                                }
+                        if let Ok(parsed) = resp.json::<CtSingleFileResp>().await {
+                            if crate::mojang::is_safe_segment(&parsed.data.file_name) {
+                                fname = parsed.data.file_name;
+                                dl_url = parsed.data.download_url;
                             }
                         }
                     }
+                }
+
+                if cancel_shared
+                    .as_ref()
+                    .map(|c| c.load(Ordering::Relaxed))
+                    .unwrap_or(false)
+                {
+                    return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+                }
+
+                let hi = f.file_id / 1000;
+                let lo = f.file_id % 1000;
+                let encoded = fname.replace(' ', "%20");
+                let fallback_cdn =
+                    format!("https://mediafilez.forgecdn.net/files/{hi}/{lo}/{encoded}");
+                let dest = mods_dir.join(&fname);
+
+                if let Some(u) = dl_url.as_deref().filter(|u| !u.is_empty()) {
+                    if crate::mojang::download_file(&client, u, &dest, None)
+                        .await
+                        .is_ok()
+                    {
+                        ok = true;
+                    }
+                }
+                if !ok && !fname.starts_with(&format!("{}-", f.project_id)) {
+                    if crate::mojang::download_file(&client, &fallback_cdn, &dest, None)
+                        .await
+                        .is_ok()
+                    {
+                        ok = true;
+                    }
+                }
+
+                if cancel_shared
+                    .as_ref()
+                    .map(|c| c.load(Ordering::Relaxed))
+                    .unwrap_or(false)
+                {
+                    return Err(LauncherError::Message("Установка сборки отменена".to_string()));
                 }
 
                 let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1240,8 +1318,14 @@ pub async fn import_instance_curseforge_zip(
         .collect()
         .await;
 
-    for r in results {
-        r?;
+    let had_cancel = is_cancelled() || results.iter().any(|r| r.is_err());
+    if had_cancel {
+        let _ = fs::remove_dir_all(&inst.path);
+        let _ = delete_instance(&inst.id);
+        for r in results {
+            r?;
+        }
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
     }
 
     emit_step(format!("Сборка «{}» полностью готова.", inst.name));

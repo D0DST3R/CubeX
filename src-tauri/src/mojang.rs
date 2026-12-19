@@ -249,6 +249,99 @@ pub async fn fetch_mc_versions() -> AppResult<Vec<McVersionEntry>> {
     Ok(resp.versions)
 }
 
+pub async fn fetch_supported_mc_for_loader(loader: &ModLoader) -> AppResult<Vec<String>> {
+    if *loader == ModLoader::Vanilla {
+        return Ok(Vec::new());
+    }
+    static SUPPORTED_CACHE: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
+    let cache = SUPPORTED_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = format!("{loader:?}");
+    if let Some(list) = cache.lock().unwrap().get(&key).cloned() {
+        return Ok(list);
+    }
+
+    let mut set = std::collections::HashSet::new();
+    match loader {
+        ModLoader::Vanilla => {}
+        ModLoader::Fabric => {
+            #[derive(Deserialize)]
+            struct GameVer {
+                version: String,
+            }
+            if let Ok(resp) = http_client()
+                .get("https://meta.fabricmc.net/v2/versions/game")
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+            {
+                if let Ok(items) = resp.json::<Vec<GameVer>>().await {
+                    for it in items {
+                        set.insert(it.version);
+                    }
+                }
+            }
+        }
+        ModLoader::Quilt => {
+            #[derive(Deserialize)]
+            struct GameVer {
+                version: String,
+            }
+            if let Ok(resp) = http_client()
+                .get("https://meta.quiltmc.org/v3/versions/game")
+                .timeout(std::time::Duration::from_secs(10))
+                .send()
+                .await
+            {
+                if let Ok(items) = resp.json::<Vec<GameVer>>().await {
+                    for it in items {
+                        set.insert(it.version);
+                    }
+                }
+            }
+        }
+        ModLoader::Forge => {
+            if let Ok(promos) = fetch_forge_promos().await {
+                for k in promos.keys() {
+                    if let Some((mc, _)) = k.split_once('-') {
+                        set.insert(mc.to_string());
+                    }
+                }
+            }
+        }
+        ModLoader::NeoForge => {
+            if let Ok(releases) = fetch_neoforge_releases().await {
+                for r in releases {
+                    let parts: Vec<&str> = r.split('.').collect();
+                    if parts.len() >= 2 {
+                        let major = parts[0];
+                        let minor = parts[1];
+                        if major.chars().all(|c| c.is_ascii_digit())
+                            && minor.chars().all(|c| c.is_ascii_digit())
+                        {
+                            let maj_n: u32 = major.parse().unwrap_or(0);
+                            if maj_n >= 20 && maj_n < 26 {
+                                if minor == "0" {
+                                    set.insert(format!("1.{maj_n}"));
+                                } else {
+                                    set.insert(format!("1.{maj_n}.{minor}"));
+                                }
+                            } else if maj_n >= 26 {
+                                set.insert(format!("{maj_n}.{minor}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let list: Vec<String> = set.into_iter().collect();
+    if !list.is_empty() {
+        cache.lock().unwrap().insert(key, list.clone());
+    }
+    Ok(list)
+}
+
 pub async fn fetch_loader_versions(
     loader: &ModLoader,
     mc_version: &str,
@@ -291,8 +384,12 @@ pub async fn fetch_loader_versions(
             let mut list: Vec<LoaderVersionEntry> = items
                 .into_iter()
                 .map(|i| {
-                    let is_stable = !i.loader.version.contains("beta")
-                        && !i.loader.version.contains("alpha");
+                    let vl = i.loader.version.to_ascii_lowercase();
+                    let is_stable = !vl.contains("beta")
+                        && !vl.contains("alpha")
+                        && !vl.contains("rc")
+                        && !vl.contains("pre")
+                        && !vl.contains("snapshot");
                     let is_rec = !found_rec && is_stable;
                     if is_rec {
                         found_rec = true;
@@ -317,9 +414,16 @@ pub async fn fetch_loader_versions(
             let mut list: Vec<LoaderVersionEntry> = releases
                 .into_iter()
                 .filter(|v| v.starts_with(&dot_prefix))
-                .map(|v| LoaderVersionEntry {
-                    stable: !v.contains("beta") && !v.contains("alpha"),
-                    version: v,
+                .map(|v| {
+                    let vl = v.to_ascii_lowercase();
+                    LoaderVersionEntry {
+                        stable: !vl.contains("beta")
+                            && !vl.contains("alpha")
+                            && !vl.contains("rc")
+                            && !vl.contains("pre")
+                            && !vl.contains("snapshot"),
+                        version: v,
+                    }
                 })
                 .collect();
             list.reverse();
@@ -387,15 +491,26 @@ pub fn read_lossy_lines<R: std::io::Read, F: FnMut(&str)>(reader: R, mut on_line
     }
 }
 
+pub fn current_mojang_os() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(target_os = "macos") {
+        "osx"
+    } else {
+        "linux"
+    }
+}
+
 pub fn rule_allows_current_os(rules: &Option<Vec<OsRule>>) -> bool {
     let Some(rules) = rules else {
         return true;
     };
+    let current = current_mojang_os();
     let mut allowed = false;
     for rule in rules {
         let matches = match &rule.os {
             None => true,
-            Some(os) => os.name.as_deref() == Some("windows"),
+            Some(os) => os.name.as_deref() == Some(current),
         };
         if matches {
             allowed = rule.action == "allow";
@@ -777,7 +892,7 @@ pub async fn download_version_resources(
                 }
             }
             if let (Some(natives), Some(classifiers)) = (&lib.natives, &downloads.classifiers) {
-                if let Some(key) = natives.get("windows") {
+                if let Some(key) = natives.get(current_mojang_os()) {
                     let resolved_key = key.replace("${arch}", "64");
                     if let Some(native_art) = classifiers.get(&resolved_key) {
                         if let Some(rel) = &native_art.path {

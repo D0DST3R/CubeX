@@ -92,7 +92,10 @@ pub fn get_system_memory_mb() -> u32 {
 
 #[cfg(not(target_os = "windows"))]
 pub fn get_system_memory_mb() -> u32 {
-    8192
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    let mb = (sys.total_memory() / (1024 * 1024)) as u32;
+    if mb > 0 { mb } else { 8192 }
 }
 
 pub fn default_data_dir() -> PathBuf {

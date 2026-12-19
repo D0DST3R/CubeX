@@ -3,7 +3,9 @@ use std::fs;
 
 use crate::config::{covers_dir, default_data_dir, save_cover_from_bytes};
 use crate::error::{AppResult, LauncherError};
-use crate::instances::{get_instance, import_instance_mrpack, Instance, ModLoader};
+use crate::instances::{
+    get_instance, import_instance_curseforge_zip, import_instance_mrpack, Instance, ModLoader,
+};
 use crate::mojang::{download_file, http_client, is_safe_segment};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -544,108 +546,87 @@ pub async fn install_modrinth_modpack(
 }
 
 #[derive(Debug, Deserialize)]
-struct CfWidgetResp {
-    title: Option<String>,
-    summary: Option<String>,
-    thumbnail: Option<String>,
-    members: Option<Vec<CfMember>>,
-    downloads: Option<CfDownloads>,
+struct CtSearchResp {
     #[serde(default)]
-    files: Vec<CfFile>,
+    data: Vec<CtMod>,
+    pagination: Option<CtPagination>,
 }
 
 #[derive(Debug, Deserialize)]
-struct CfMember {
-    username: Option<String>,
-    title: Option<String>,
+struct CtPagination {
+    #[serde(rename = "totalCount")]
+    total_count: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
-struct CfDownloads {
-    total: Option<u64>,
-}
-
-#[derive(Debug, Deserialize)]
-struct CfFile {
+struct CtMod {
     id: u64,
     name: String,
-    #[serde(rename = "type")]
-    release_type: Option<String>,
-    version: Option<String>,
     #[serde(default)]
-    versions: Vec<String>,
+    summary: String,
+    #[serde(rename = "downloadCount")]
+    download_count: Option<u64>,
+    logo: Option<CtLogo>,
+    #[serde(default)]
+    authors: Vec<CtAuthor>,
 }
 
-fn cf_section(project_type: &str) -> &'static str {
+#[derive(Debug, Deserialize)]
+struct CtLogo {
+    #[serde(rename = "thumbnailUrl")]
+    thumbnail_url: Option<String>,
+    url: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CtAuthor {
+    name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CtModResp {
+    data: CtMod,
+}
+
+#[derive(Debug, Deserialize)]
+struct CtFilesResp {
+    #[serde(default)]
+    data: Vec<CtFile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CtFile {
+    id: u64,
+    #[serde(rename = "fileName")]
+    file_name: String,
+    #[serde(rename = "releaseType")]
+    release_type: Option<u32>,
+    #[serde(rename = "downloadUrl")]
+    download_url: Option<String>,
+    #[serde(rename = "gameVersions", default)]
+    game_versions: Vec<String>,
+}
+
+fn pct_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
+fn cf_class_id(project_type: &str) -> u32 {
     match project_type {
-        "resourcepack" => "texture-packs",
-        "shader" => "shaders",
-        _ => "mc-mods",
+        "resourcepack" => 12,
+        "shader" => 6552,
+        "modpack" => 4471,
+        _ => 6,
     }
-}
-
-fn cf_popular_slugs(project_type: &str) -> &'static [&'static str] {
-    match project_type {
-        "resourcepack" => &[
-            "faithful-32x",
-            "xalis-enhanced-vanilla",
-            "stay-true",
-            "fresh-animations",
-            "dramatic-skys",
-            "default-dark-mode",
-        ],
-        "shader" => &[
-            "complementary-reimagined",
-            "complementary-unbound",
-            "bsl-shaders",
-            "sildurs-vibrant-shaders",
-            "irisshaders",
-            "solas-shader",
-        ],
-        _ => &[
-            "jei",
-            "journeymap",
-            "create",
-            "appleskin",
-            "jade",
-            "waystones",
-            "biomes-o-plenty",
-            "sophisticated-backpacks",
-            "mouse-tweaks",
-            "clumps",
-            "iron-chests",
-            "alexs-mobs",
-            "twilight-forest",
-        ],
-    }
-}
-
-async fn fetch_cfwidget_hit(section: &str, slug_or_id: &str, project_type: &str) -> Option<ModrinthHit> {
-    let url = if slug_or_id.chars().all(|c| c.is_ascii_digit()) {
-        format!("https://api.cfwidget.com/{slug_or_id}")
-    } else {
-        format!("https://api.cfwidget.com/minecraft/{section}/{slug_or_id}")
-    };
-    let resp = http_client().get(&url).send().await.ok()?;
-    if !resp.status().is_success() {
-        return None;
-    }
-    let data: CfWidgetResp = resp.json().await.ok()?;
-    let title = data.title?;
-    let author = data
-        .members
-        .and_then(|m| m.into_iter().next())
-        .and_then(|m| m.username.or(m.title))
-        .unwrap_or_else(|| "CurseForge".to_string());
-    Some(ModrinthHit {
-        project_id: format!("cf:{section}/{slug_or_id}"),
-        title,
-        description: data.summary.unwrap_or_default(),
-        icon_url: data.thumbnail,
-        author,
-        downloads: data.downloads.and_then(|d| d.total).unwrap_or(0),
-        project_type: project_type.to_string(),
-    })
 }
 
 pub async fn search_curseforge(
@@ -653,56 +634,73 @@ pub async fn search_curseforge(
     project_type: &str,
     offset: u32,
 ) -> AppResult<ModrinthSearchResult> {
-    let section = cf_section(project_type);
+    let class_id = cf_class_id(project_type);
     let q = query.trim();
-    let mut candidates: Vec<String> = Vec::new();
+    let page_size = 20u32;
 
+    let mut url = format!(
+        "https://api.curse.tools/v1/mods/search?gameId=432&classId={class_id}&sortField=6&sortOrder=desc&pageSize={page_size}&index={offset}"
+    );
     if !q.is_empty() {
-        if offset > 0 {
-            return Ok(ModrinthSearchResult {
-                hits: Vec::new(),
-                total_hits: 0,
-            });
-        }
-        let extracted = if let Some(rest) = q.split("curseforge.com/minecraft/").nth(1) {
-            rest.split('/').nth(1).unwrap_or(q).to_string()
-        } else {
-            q.to_lowercase()
-                .replace(' ', "-")
-                .chars()
-                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
-                .collect()
-        };
-        if !extracted.is_empty() {
-            candidates.push(extracted);
-        }
-        let q_low = q.to_lowercase();
-        for &slug in cf_popular_slugs(project_type) {
-            if slug.contains(&q_low) || q_low.contains(slug) {
-                let s = slug.to_string();
-                if !candidates.contains(&s) {
-                    candidates.push(s);
-                }
-            }
-        }
-    } else {
-        candidates = cf_popular_slugs(project_type)
-            .iter()
-            .skip(offset as usize)
-            .take(8)
-            .map(|s| s.to_string())
-            .collect();
+        let encoded = pct_encode(q);
+        url.push_str(&format!("&searchFilter={encoded}"));
     }
 
-    let total_all = cf_popular_slugs(project_type).len() as u64;
-    let futs = candidates
+    let resp = http_client()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Err(LauncherError::Message(format!(
+            "CurseForge вернул статус {}",
+            resp.status()
+        )));
+    }
+    let data: CtSearchResp = resp.json().await?;
+    let total_hits = data
+        .pagination
+        .and_then(|p| p.total_count)
+        .unwrap_or(data.data.len() as u64);
+
+    let hits = data
+        .data
         .into_iter()
-        .take(8)
-        .map(|slug| async move { fetch_cfwidget_hit(section, &slug, project_type).await });
-    let results = futures_util::future::join_all(futs).await;
-    let hits: Vec<ModrinthHit> = results.into_iter().flatten().collect();
-    let total_hits = if q.is_empty() { total_all } else { hits.len() as u64 };
+        .map(|m| {
+            let author = m
+                .authors
+                .into_iter()
+                .next()
+                .and_then(|a| a.name)
+                .unwrap_or_else(|| "CurseForge".to_string());
+            let icon_url = m.logo.and_then(|l| l.thumbnail_url.or(l.url));
+            ModrinthHit {
+                project_id: format!("cf:{}", m.id),
+                title: m.name,
+                description: m.summary,
+                icon_url,
+                author,
+                downloads: m.download_count.unwrap_or(0),
+                project_type: project_type.to_string(),
+            }
+        })
+        .collect();
+
     Ok(ModrinthSearchResult { hits, total_hits })
+}
+
+fn ct_file_download_url(file: &CtFile) -> (String, String) {
+    let hi = file.id / 1000;
+    let lo = file.id % 1000;
+    let encoded_name = pct_encode(&file.file_name);
+    let fallback1 = format!("https://mediafilez.forgecdn.net/files/{hi}/{lo}/{encoded_name}");
+    let fallback2 = format!("https://edge.forgecdn.net/files/{hi}/{lo}/{encoded_name}");
+    if let Some(ref u) = file.download_url {
+        if !u.is_empty() {
+            return (u.clone(), fallback1);
+        }
+    }
+    (fallback1, fallback2)
 }
 
 pub async fn install_curseforge_project(
@@ -714,19 +712,26 @@ pub async fn install_curseforge_project(
     let (_, folder) = resolve_content_type(project_type);
 
     let clean = project_id.strip_prefix("cf:").unwrap_or(project_id);
-    let url = if clean.chars().all(|c| c.is_ascii_digit()) {
-        format!("https://api.cfwidget.com/{clean}")
-    } else {
-        format!("https://api.cfwidget.com/minecraft/{clean}")
-    };
+    let mod_id: u64 = clean.parse().map_err(|_| {
+        LauncherError::Message("Некорректный ID проекта CurseForge".to_string())
+    })?;
 
-    let resp = http_client().get(&url).send().await?;
+    let mut url = format!("https://api.curse.tools/v1/mods/{mod_id}/files?pageSize=50");
+    if project_type == "mod" {
+        url.push_str(&format!("&gameVersion={}", pct_encode(&inst.mc_version)));
+    }
+
+    let resp = http_client()
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await?;
     if !resp.status().is_success() {
         return Err(LauncherError::Message(
-            "Не удалось получить данные проекта на CurseForge".to_string(),
+            "Не удалось получить файлы проекта на CurseForge".to_string(),
         ));
     }
-    let data: CfWidgetResp = resp.json().await?;
+    let data: CtFilesResp = resp.json().await?;
     let loader_name = match inst.loader {
         ModLoader::Fabric => Some("Fabric"),
         ModLoader::Forge => Some("Forge"),
@@ -735,31 +740,31 @@ pub async fn install_curseforge_project(
         ModLoader::Vanilla => None,
     };
 
-    let mut matching: Vec<&CfFile> = data
-        .files
+    let mut matching: Vec<&CtFile> = data
+        .data
         .iter()
         .filter(|f| {
-            let ver_ok = f.version.as_deref() == Some(inst.mc_version.as_str())
-                || f.versions.iter().any(|v| v == &inst.mc_version);
-            if !ver_ok {
-                return false;
-            }
+            let ver_ok = f.game_versions.iter().any(|v| v == &inst.mc_version);
             if project_type == "mod" {
-                if let Some(ln) = loader_name {
-                    return f.versions.iter().any(|v| v.eq_ignore_ascii_case(ln));
+                if !ver_ok {
+                    return false;
                 }
+                if let Some(ln) = loader_name {
+                    return f.game_versions.iter().any(|v| v.eq_ignore_ascii_case(ln));
+                }
+                return true;
             }
-            true
+            ver_ok
         })
         .collect();
 
     if matching.is_empty() && project_type != "mod" {
-        matching = data.files.iter().collect();
+        matching = data.data.iter().collect();
     }
 
     let chosen = matching
         .iter()
-        .find(|f| f.release_type.as_deref() == Some("release"))
+        .find(|f| f.release_type == Some(1))
         .or_else(|| matching.first())
         .copied()
         .ok_or_else(|| {
@@ -769,23 +774,147 @@ pub async fn install_curseforge_project(
             ))
         })?;
 
-    if !is_safe_segment(&chosen.name) {
+    if !is_safe_segment(&chosen.file_name) {
         return Err(LauncherError::Message("Некорректное имя файла".to_string()));
     }
 
     let dir = inst.path.join(folder);
     fs::create_dir_all(&dir)?;
-    let dest = dir.join(&chosen.name);
+    let dest = dir.join(&chosen.file_name);
 
-    let hi = chosen.id / 1000;
-    let lo = chosen.id % 1000;
-    let cdn1 = format!("https://mediafilez.forgecdn.net/files/{hi}/{lo}/{}", chosen.name);
-    let cdn2 = format!("https://edge.forgecdn.net/files/{hi}/{lo}/{}", chosen.name);
-
+    let (cdn1, cdn2) = ct_file_download_url(chosen);
     let client = http_client();
     if download_file(&client, &cdn1, &dest, None).await.is_err() {
         download_file(&client, &cdn2, &dest, None).await?;
     }
 
-    Ok(chosen.name.clone())
+    Ok(chosen.file_name.clone())
+}
+
+pub async fn install_curseforge_modpack(
+    app: Option<&tauri::AppHandle>,
+    project_id: &str,
+    icon_url: Option<&str>,
+    cancel_flag: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+) -> AppResult<Instance> {
+    use tauri::Emitter;
+    let emit = |msg: &str| {
+        if let Some(a) = app {
+            let _ = a.emit("modpack-install-log", msg.to_string());
+        }
+    };
+    let is_cancelled = || {
+        cancel_flag
+            .as_ref()
+            .map(|f| f.load(std::sync::atomic::Ordering::Relaxed))
+            .unwrap_or(false)
+    };
+
+    emit("Получение информации о сборке на CurseForge...");
+    let clean = project_id.strip_prefix("cf:").unwrap_or(project_id);
+    let mod_id: u64 = clean.parse().map_err(|_| {
+        LauncherError::Message("Некорректный ID сборки CurseForge".to_string())
+    })?;
+
+    let client = http_client();
+    let mod_resp = client
+        .get(&format!("https://api.curse.tools/v1/mods/{mod_id}"))
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await?;
+    let custom_name = if mod_resp.status().is_success() {
+        mod_resp
+            .json::<CtModResp>()
+            .await
+            .ok()
+            .map(|r| r.data.name)
+    } else {
+        None
+    };
+
+    let files_resp = client
+        .get(&format!("https://api.curse.tools/v1/mods/{mod_id}/files?pageSize=20"))
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await?;
+    if !files_resp.status().is_success() {
+        return Err(LauncherError::Message(
+            "Не удалось получить файлы сборки на CurseForge".to_string(),
+        ));
+    }
+    let data: CtFilesResp = files_resp.json().await?;
+    let chosen = data
+        .data
+        .iter()
+        .find(|f| f.file_name.ends_with(".zip") && f.release_type == Some(1))
+        .or_else(|| data.data.iter().find(|f| f.file_name.ends_with(".zip")))
+        .ok_or_else(|| {
+            LauncherError::Message("Не найден архив .zip для этой сборки на CurseForge".to_string())
+        })?;
+
+    if is_cancelled() {
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+    }
+
+    let tmp_dir = default_data_dir().join("tmp");
+    fs::create_dir_all(&tmp_dir)?;
+    let safe_name = chosen
+        .file_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect::<String>();
+    let tmp_path = tmp_dir.join(format!(
+        "cfpack_{}.zip",
+        if safe_name.is_empty() { "modpack" } else { &safe_name }
+    ));
+
+    let (cdn1, cdn2) = ct_file_download_url(chosen);
+    emit(&format!("Скачивание архива {}...", chosen.file_name));
+    if download_file(&client, &cdn1, &tmp_path, None).await.is_err() {
+        download_file(&client, &cdn2, &tmp_path, None).await?;
+    }
+
+    if is_cancelled() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(LauncherError::Message("Установка сборки отменена".to_string()));
+    }
+
+    let mut cover: Option<String> = None;
+    if let Some(u) = icon_url.map(str::trim).filter(|u| u.starts_with("https://")) {
+        if let Ok(img_resp) = client.get(u).send().await {
+            if img_resp.status().is_success() {
+                let ct = img_resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                if let Ok(bytes) = img_resp.bytes().await {
+                    cover = save_cover_from_bytes(&bytes, ct.as_deref(), Some(u));
+                }
+            }
+        }
+    }
+
+    let res = import_instance_curseforge_zip(app, &tmp_path, custom_name, cancel_flag).await;
+    let _ = fs::remove_file(&tmp_path);
+    match res {
+        Ok(mut inst) => {
+            if let Some(c) = cover {
+                inst.cover = Some(c);
+                let meta_path = inst.path.join("instance.json");
+                if let Ok(json) = serde_json::to_string_pretty(&inst) {
+                    let _ = fs::write(meta_path, json);
+                }
+            }
+            Ok(inst)
+        }
+        Err(e) => {
+            if let Some(ref c) = cover {
+                if let Some(name) = c.strip_prefix("custom:") {
+                    let _ = fs::remove_file(covers_dir().join(name));
+                }
+            }
+            Err(e)
+        }
+    }
 }

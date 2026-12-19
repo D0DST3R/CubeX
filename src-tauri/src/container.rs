@@ -1,6 +1,8 @@
 pub struct ServerContainer {
     #[cfg(target_os = "windows")]
     job_handle: isize,
+    #[cfg(not(target_os = "windows"))]
+    pid: u32,
 }
 
 #[cfg(target_os = "windows")]
@@ -155,8 +157,37 @@ pub fn attach_server_container(pid: u32, cpu_threads: u32) -> Option<ServerConta
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn attach_server_container(_pid: u32, _cpu_threads: u32) -> Option<ServerContainer> {
-    Some(ServerContainer {})
+impl Drop for ServerContainer {
+    fn drop(&mut self) {
+        if self.pid > 0 {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &self.pid.to_string()])
+                .output();
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn attach_server_container(pid: u32, cpu_threads: u32) -> Option<ServerContainer> {
+    #[cfg(target_os = "linux")]
+    {
+        let total_cpus = std::thread::available_parallelism()
+            .map(|n| n.get() as u32)
+            .unwrap_or(8)
+            .max(1);
+        if cpu_threads < total_cpus {
+            let last_core = cpu_threads.max(1).saturating_sub(1);
+            let range = format!("0-{last_core}");
+            let _ = std::process::Command::new("taskset")
+                .args(["-pc", &range, &pid.to_string()])
+                .output();
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = cpu_threads;
+    }
+    Some(ServerContainer { pid })
 }
 
 pub struct RamReservation {
@@ -164,6 +195,8 @@ pub struct RamReservation {
     ptr: *mut std::ffi::c_void,
     #[cfg(target_os = "windows")]
     size_bytes: usize,
+    #[cfg(not(target_os = "windows"))]
+    buf: Vec<u8>,
     current_mb: u32,
 }
 
@@ -179,6 +212,8 @@ impl RamReservation {
             ptr: std::ptr::null_mut(),
             #[cfg(target_os = "windows")]
             size_bytes: 0,
+            #[cfg(not(target_os = "windows"))]
+            buf: Vec::new(),
             current_mb: 0,
         };
         res.set_mb(target_mb);
@@ -235,7 +270,25 @@ impl RamReservation {
 
     #[cfg(not(target_os = "windows"))]
     pub fn set_mb(&mut self, target_mb: u32) {
-        self.current_mb = target_mb;
+        if target_mb == self.current_mb {
+            return;
+        }
+        self.buf.clear();
+        self.buf.shrink_to_fit();
+        self.current_mb = 0;
+        if target_mb == 0 {
+            return;
+        }
+        let bytes = (target_mb as usize).saturating_mul(1024 * 1024);
+        let mut v = Vec::new();
+        if v.try_reserve_exact(bytes).is_ok() {
+            v.resize(bytes, 0);
+            for i in (0..bytes).step_by(4096) {
+                v[i] = 1;
+            }
+            self.buf = v;
+            self.current_mb = target_mb;
+        }
     }
 }
 

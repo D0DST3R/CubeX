@@ -24,6 +24,7 @@ import type {
   ServerMetrics,
   ServerProperties,
   SystemSpecs,
+  CreateFromServerResult,
   UpdateCheckResult,
 } from "./types";
 
@@ -84,6 +85,10 @@ export const api = {
   listMcVersions: () => invoke<McVersionEntry[]>("list_mc_versions"),
   listLoaderVersions: (loader: ModLoader, mcVersion: string) =>
     invoke<LoaderVersionEntry[]>("list_loader_versions", { loader, mcVersion }),
+  listSupportedMcForLoader: (loader: ModLoader) =>
+    invoke<string[]>("list_supported_mc_for_loader", { loader }),
+  listSupportedMcForCore: (core: ServerCore) =>
+    invoke<string[]>("list_supported_mc_for_core", { core }),
 
   getAccounts: () => invoke<AccountStore>("get_accounts"),
   createOfflineAccount: (username: string) =>
@@ -170,13 +175,19 @@ export const api = {
 
   curseforgeSearch: (
     query: string,
-    projectType: "mod" | "resourcepack" | "shader",
+    projectType: "mod" | "resourcepack" | "shader" | "modpack",
     offset = 0
   ) =>
     invoke<ModrinthSearchResult>("curseforge_search", {
       query,
       projectType,
       offset,
+    }),
+
+  curseforgeInstallModpack: (projectId: string, iconUrl?: string | null) =>
+    invoke<Instance>("curseforge_install_modpack", {
+      projectId,
+      iconUrl: iconUrl ?? null,
     }),
 
   curseforgeInstall: (
@@ -391,4 +402,9 @@ export const api = {
   serverAddFwIp: (id: string, ip: string, action: string, note: string) =>
     invoke<NetworkInfo>("server_add_fw_ip", { id, ip, action, note }),
   getRunningServers: () => invoke<string[]>("get_running_servers"),
+  createClientFromServer: (serverId: string, customName?: string | null) =>
+    invoke<CreateFromServerResult>("create_client_from_server", {
+      serverId,
+      customName: customName ?? null,
+    }),
 };

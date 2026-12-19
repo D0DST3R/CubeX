@@ -39,15 +39,15 @@ use instances::{
 use java::{detect_java_installations, JavaInstallation};
 use launch::RunningState;
 use modrinth::{
-    copy_local_file_to_instance, install_curseforge_project, install_modrinth_modpack,
-    install_modrinth_project, list_installed_content, remove_installed_content,
-    search_curseforge, search_modrinth, toggle_installed_content, update_instance_mods,
+    copy_local_file_to_instance, install_curseforge_modpack, install_curseforge_project,
+    install_modrinth_modpack, install_modrinth_project, list_installed_content,
+    remove_installed_content, search_curseforge, search_modrinth, toggle_installed_content, update_instance_mods,
     InstalledFile, ModrinthSearchResult,
 };
 use mojang::{
     download_version_resources, emit_log, ensure_loader_meta, ensure_vanilla_meta,
-    fetch_loader_versions, fetch_mc_versions, preload_all_caches, LoaderVersionEntry,
-    McVersionEntry,
+    fetch_loader_versions, fetch_mc_versions, fetch_supported_mc_for_loader, preload_all_caches,
+    LoaderVersionEntry, McVersionEntry,
 };
 use network::{
     add_firewall_ip_rule, add_firewall_port_rule, get_network_info, sync_server_firewall,
@@ -60,7 +60,8 @@ use server_files::{
 use server_props::ServerProperties;
 use servers::{
     change_server_core, copy_local_file_to_server_content, create_server, create_server_backup,
-    delete_server, delete_server_backup, fetch_server_core_versions, get_free_disk_gb_for_path,
+    delete_server, delete_server_backup, fetch_server_core_versions, fetch_supported_mc_for_core,
+    get_free_disk_gb_for_path,
     get_server, get_server_logs, get_server_metrics, get_server_properties, get_system_specs,
     install_server_content, list_server_backups, list_server_content, list_servers,
     prepare_server_core, remove_server_content, restore_server_backup, save_server_properties,
@@ -218,6 +219,16 @@ async fn detect_java() -> Vec<JavaInstallation> {
 #[tauri::command]
 async fn list_mc_versions() -> AppResult<Vec<McVersionEntry>> {
     fetch_mc_versions().await
+}
+
+#[tauri::command]
+async fn list_supported_mc_for_loader(loader: ModLoader) -> AppResult<Vec<String>> {
+    fetch_supported_mc_for_loader(&loader).await
+}
+
+#[tauri::command]
+async fn list_supported_mc_for_core(core: ServerCore) -> AppResult<Vec<String>> {
+    fetch_supported_mc_for_core(&core).await
 }
 
 #[tauri::command]
@@ -604,6 +615,36 @@ async fn curseforge_install(
 }
 
 #[tauri::command]
+async fn curseforge_install_modpack(
+    app: AppHandle,
+    project_id: String,
+    icon_url: Option<String>,
+) -> AppResult<Instance> {
+    let key = format!("modpack:{project_id}");
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    {
+        let state = app.state::<DownloadCancelState>();
+        state
+            .0
+            .lock()
+            .unwrap()
+            .insert(key.clone(), Arc::clone(&cancel_flag));
+    }
+    let res = install_curseforge_modpack(
+        Some(&app),
+        &project_id,
+        icon_url.as_deref(),
+        Some(cancel_flag),
+    )
+    .await;
+    {
+        let state = app.state::<DownloadCancelState>();
+        state.0.lock().unwrap().remove(&key);
+    }
+    res
+}
+
+#[tauri::command]
 fn list_inst_worlds(id: String) -> AppResult<Vec<String>> {
     list_instance_worlds(&id)
 }
@@ -859,7 +900,7 @@ async fn import_curseforge_zip(
     src_path: String,
     custom_name: Option<String>,
 ) -> AppResult<Instance> {
-    import_instance_curseforge_zip(Some(&app), std::path::Path::new(&src_path), custom_name).await
+    import_instance_curseforge_zip(Some(&app), std::path::Path::new(&src_path), custom_name, None).await
 }
 
 #[tauri::command]
@@ -1033,6 +1074,14 @@ fn get_running_servers(app: AppHandle) -> Vec<String> {
     guard.keys().cloned().collect()
 }
 
+#[tauri::command]
+fn create_client_from_server(
+    server_id: String,
+    custom_name: Option<String>,
+) -> AppResult<servers::CreateFromServerResult> {
+    servers::create_instance_from_server(&server_id, custom_name)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1044,6 +1093,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            network::warmup_lan_ip();
             use tauri::menu::{MenuBuilder, MenuItemBuilder};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -1134,6 +1184,8 @@ pub fn run() {
             detect_java,
             list_mc_versions,
             list_loader_versions,
+            list_supported_mc_for_loader,
+            list_supported_mc_for_core,
             get_accounts,
             create_offline_account,
             select_account,
@@ -1158,6 +1210,7 @@ pub fn run() {
             modrinth_install_modpack,
             curseforge_search,
             curseforge_install,
+            curseforge_install_modpack,
             list_inst_worlds,
             create_inst_backup,
             list_inst_backups,
@@ -1209,6 +1262,7 @@ pub fn run() {
             server_add_fw_port,
             server_add_fw_ip,
             get_running_servers,
+            create_client_from_server,
         ])
         .run(tauri::generate_context!())
         .expect("error while running cubex");
