@@ -47,7 +47,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
             librsvg2-dev \
             patchelf \
             libssl-dev \
@@ -65,6 +64,6 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: "CubeX ${{ github.ref_name }}"
           releaseBody: "Cross-platform release builds for Windows, Linux, and macOS."
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
