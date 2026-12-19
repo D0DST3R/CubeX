@@ -17,6 +17,10 @@ Grab the latest release for your OS from the [GitHub Releases](https://github.co
 - **Windows (NSIS, recommended)**: `CubeX_0.4.0_x64-setup.exe`
 - **Windows (MSI)**: `CubeX_0.4.0_x64_en-US.msi`
 - **Linux**: `.AppImage` / `.deb`
+- **Linux one-line install**:
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/D0DST3R/CubeX/main/install.sh | bash
+  ```
 - **macOS**: `.dmg` (universal)
 
 CubeX automatically checks GitHub Releases for new versions on startup.
