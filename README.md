@@ -16,6 +16,10 @@ Grab the latest release for your OS from the [GitHub Releases](https://github.co
 
 - **Windows (NSIS, recommended)**: `CubeX_0.4.0_x64-setup.exe`
 - **Windows (MSI)**: `CubeX_0.4.0_x64_en-US.msi`
+- **Windows (Winget)**:
+  ```powershell
+  winget install D0DST3R.CubeX
+  ```
 - **Linux**: `.AppImage` / `.deb`
 - **Linux one-line install**:
   ```bash
