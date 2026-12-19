@@ -5,26 +5,29 @@
 [![Latest Release](https://img.shields.io/github/v/release/D0DST3R/CubeX?label=release&color=ef4444)](https://github.com/D0DST3R/CubeX/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/D0DST3R/CubeX/total?color=22c55e)](https://github.com/D0DST3R/CubeX/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011-0078d4.svg)](https://github.com/D0DST3R/CubeX/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4.svg)](https://github.com/D0DST3R/CubeX/releases/latest)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20%2B%20React-orange.svg)](https://tauri.app/)
 
-**CubeX** is a fast, lightweight, open-source **Minecraft launcher** and **local Minecraft server manager** for Windows, built with Rust, Tauri, and React. It combines isolated modpack instances, one-click Modrinth and CurseForge downloads, automatic Java management, Microsoft and offline accounts, and a hosting-style local server control panel with a built-in firewall. No ads, no Docker required.
+**CubeX** is a fast, lightweight, open-source **Minecraft launcher** and **local Minecraft server manager** for Windows, Linux, and macOS, built with Rust, Tauri, and React. It combines isolated modpack instances, one-click Modrinth and CurseForge downloads, automatic Java management, Microsoft and offline accounts, and a hosting-style local server control panel with a built-in firewall. No ads, no Docker required.
 
 ## Download
 
-Grab the latest Windows installer from the [GitHub Releases](https://github.com/D0DST3R/CubeX/releases/latest) page:
+Grab the latest release for your OS from the [GitHub Releases](https://github.com/D0DST3R/CubeX/releases/latest) page:
 
-- **NSIS Installer (recommended)**: `CubeX_0.3.8_x64-setup.exe`
-- **MSI Installer**: `CubeX_0.3.8_x64_en-US.msi`
+- **Windows (NSIS, recommended)**: `CubeX_0.4.0_x64-setup.exe`
+- **Windows (MSI)**: `CubeX_0.4.0_x64_en-US.msi`
+- **Linux**: `.AppImage` / `.deb`
+- **macOS**: `.dmg` (universal)
 
 CubeX automatically checks GitHub Releases for new versions on startup.
 
 ## Why CubeX?
 
 - **Built with Rust & Tauri**: Fast startup, low memory overhead, and a tiny ~6 MB installer.
+- **Cross-Platform**: Runs natively on Windows, Linux, and macOS.
 - **No Ads or Bloat**: Clean dark interface focused on playing and managing your worlds.
-- **Hosting-Style Local Servers**: Spin up Vanilla, Paper, Purpur, Fabric, Forge, or NeoForge servers directly inside the launcher without renting a host or installing Docker.
-- **Automatic Everything**: Automatically detects installed Java runtimes, downloads the right Eclipse Temurin JRE when needed, resolves mod dependencies, and recovers missing legacy Forge server libraries over HTTPS.
+- **Hosting-Style Local Servers**: Spin up Vanilla, Paper, Purpur, Folia, Leaf, Fabric, Quilt, Forge, NeoForge, Arclight, or CatServer servers directly inside the launcher without renting a host or installing Docker.
+- **Automatic Everything**: Automatically detects installed Java runtimes, downloads the right Eclipse Temurin JRE when needed, filters compatible Minecraft versions for every loader and server core, resolves mod dependencies, and recovers missing legacy Forge server libraries over HTTPS.
 - **Open Source (MIT)**: Transparent source code with no hidden telemetry or private keys.
 
 ## Screenshots
@@ -49,7 +52,7 @@ CubeX automatically checks GitHub Releases for new versions on startup.
 
 ### Instances & Modpacks
 - Create completely isolated Minecraft profiles with separate folders (`mods/`, `resourcepacks/`, `shaderpacks/`, `saves/`, `config/`, `options.txt`).
-- Support for **Vanilla**, **Fabric**, **Quilt**, **Forge**, and **NeoForge** with recommended loader version selection.
+- Support for **Vanilla**, **Fabric**, **Quilt**, **Forge**, and **NeoForge** with automatic Minecraft version filtering and recommended loader version selection.
 - Choose a global **`options.txt`** preset once (language, graphics, render distance, FOV, audio, controls) and apply it automatically, or override settings per instance.
 - Parallel 8-thread downloads with live logs and instant **Cancel Download** cleanup.
 - Custom card backgrounds (built-in presets, user-uploaded PNG/JPG/WebP converted to WebP, and delete support for custom covers). Modpacks installed from the catalog keep their cover image automatically.
@@ -57,13 +60,14 @@ CubeX automatically checks GitHub Releases for new versions on startup.
 - **Live Game Logs & Crash Log Analyzer**: Inspect real-time stdout/stderr logs and get automatic crash cause hints when Minecraft exits with an error.
 
 ### Discover Catalog (Modrinth & CurseForge)
-- Browse and install **Mods**, **Resource Packs**, **Shaders**, and **Modpacks** from both **Modrinth** and **CurseForge** with infinite scroll.
+- Browse and install **Mods**, **Resource Packs**, **Shaders**, and **Modpacks** from both **Modrinth** and **CurseForge** with infinite scroll, fast search, and cancellable downloads.
 - Automatic dependency resolution and drag-and-drop local `.jar` / `.zip` installation.
 
 ### Local Minecraft Servers
-- Create and manage local servers with **Vanilla** (including legacy versions via BetaCraft fallback), **Paper**, **Purpur**, **Fabric** (official Fabric Installer), **Forge** (with HTTPS library recovery for legacy versions like 1.16.5), and **NeoForge**.
+- Create and manage local servers with **Vanilla** (including legacy versions via BetaCraft fallback), **Paper**, **Purpur**, **Folia**, **Leaf**, **Fabric** (official Fabric Installer), **Quilt**, **Forge** (with HTTPS library recovery for legacy versions like 1.16.5), **NeoForge**, **Arclight**, and **CatServer**.
+- Automatic Minecraft version filtering based on the selected server core and one-click **Create client instance** from any server.
 - Mandatory EULA toggle before creating a server and automatic port conflict detection.
-- **Native Windows Job Object Container**: Limits CPU threads and reserves allocated RAM on the host while letting Minecraft use only what it needs.
+- **Native Process Container**: Limits CPU threads and reserves allocated RAM on the host (Windows Job Object, Unix `taskset` and signals on Linux/macOS) while letting Minecraft use only what it needs.
 - **Live Console**: ANSI color support (chat in white, info in green, warnings in yellow, errors in red), command autocomplete, and quick **Kick** / **Ban** buttons for online players.
 - **Monitoring**: Real-time CPU, RAM, and disk usage graphs plus uptime counter.
 - **Resources & JVM Presets**: Edit RAM, CPU threads, disk quota, and switch between Standard (G1GC), Aikar's Flags (Paper/Purpur), Minimal, or custom JVM arguments.
@@ -85,7 +89,7 @@ CubeX automatically checks GitHub Releases for new versions on startup.
 
 ## Quick Start
 
-1. Download and run `CubeX_0.3.8_x64-setup.exe` from [Releases](https://github.com/D0DST3R/CubeX/releases/latest).
+1. Download and run the installer for your OS (`CubeX_0.4.0_x64-setup.exe`, `.AppImage`/`.deb`, or `.dmg`) from [Releases](https://github.com/D0DST3R/CubeX/releases/latest).
 2. Sign in with your **Microsoft account** or add an **Offline account** in the **Accounts** tab.
 3. Configure your default RAM and `options.txt` settings once in **Settings**.
 4. Open **Instances -> Create Instance** (or grab a ready modpack from **Discover -> Modpacks**) and press **Play**.
@@ -100,7 +104,7 @@ CubeX automatically checks GitHub Releases for new versions on startup.
 
 ## System Requirements
 
-- **OS**: Windows 10 or Windows 11 (64-bit)
+- **OS**: Windows 10/11 (64-bit), Linux (64-bit), or macOS
 - **RAM**: 4 GB minimum (8 GB+ recommended for modded Minecraft or local servers)
 - **Java**: Not required beforehand. CubeX detects installed Java runtimes and downloads Eclipse Temurin JRE automatically.
 
@@ -139,11 +143,11 @@ No. The CubeX firewall filters connections inside the launcher on the configured
 
 ## Майнкрафт лаунчер CubeX (Русский)
 
-**CubeX** - это бесплатный open-source **майнкрафт лаунчер** и менеджер локальных серверов Minecraft для Windows, написанный на Rust, Tauri и React.
+**CubeX** - это бесплатный open-source **майнкрафт лаунчер** и менеджер локальных серверов Minecraft для Windows, Linux и macOS, написанный на Rust, Tauri и React.
 
-- **Сборки и модпаки**: поддержка Vanilla, Fabric, Quilt, Forge и NeoForge, глобальные настройки `options.txt`, свои обложки карточек, бэкапы миров, учёт времени игры, проверка файлов, анализатор крашей и импорт/экспорт `.mrpack` и CurseForge `.zip`.
-- **Каталог Modrinth и CurseForge**: установка модов, ресурспаков, шейдеров и готовых сборок с автоматической загрузкой зависимостей.
-- **Локальные сервера без Docker**: создание и управление серверами Vanilla, Paper, Purpur, Fabric, Forge и NeoForge с живой цветной консолью, подсказками команд, графиками CPU/RAM/диска, редактором `server.properties`, файловым менеджером, бэкапами, автоперезапуском и встроенным файерволом.
+- **Сборки и модпаки**: поддержка Vanilla, Fabric, Quilt, Forge и NeoForge, автоматический фильтр версий Minecraft под загрузчик, глобальные настройки `options.txt`, свои обложки карточек, бэкапы миров, учёт времени игры, проверка файлов, анализатор крашей и импорт/экспорт `.mrpack` и CurseForge `.zip`.
+- **Каталог Modrinth и CurseForge**: установка модов, ресурспаков, шейдеров и готовых сборок (включая модпаки CurseForge) с автоматической загрузкой зависимостей и отменой скачивания.
+- **Локальные сервера без Docker**: создание и управление серверами Vanilla, Paper, Purpur, Folia, Leaf, Fabric, Quilt, Forge, NeoForge, Arclight и CatServer с живой цветной консолью, подсказками команд, графиками CPU/RAM/диска, редактором `server.properties`, файловым менеджером, бэкапами, автоперезапуском, кнопкой создания клиентской сборки из сервера и встроенным файерволом.
 - **Аккаунты и скины**: вход через Microsoft и офлайн-профили, 3D-просмотр скина и плащей.
 - **Автоустановка Java, Discord Rich Presence, трей и автообновления**: всё работает из коробки на русском и английском языках.
 
