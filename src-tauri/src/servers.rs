@@ -693,7 +693,12 @@ fn parse_player_event(line: &str) -> Option<(bool, String)> {
 }
 
 fn emit_server_log(app: &AppHandle, server_id: &str, line: &str) {
-    let player_ev = parse_player_event(line);
+    let localized = if line.starts_with("[CubeX]") {
+        crate::i18n::localize(line)
+    } else {
+        line.to_string()
+    };
+    let player_ev = parse_player_event(&localized);
     {
         let mgr = app.state::<ServerManagerState>();
         let mut guard = mgr.0.lock().unwrap();
@@ -707,7 +712,7 @@ fn emit_server_log(app: &AppHandle, server_id: &str, line: &str) {
                     handle.online_players.retain(|p| p != &pname);
                 }
             }
-            handle.logs.push(line.to_string());
+            handle.logs.push(localized.clone());
             if handle.logs.len() > 600 {
                 let drain = handle.logs.len() - 600;
                 handle.logs.drain(0..drain);
@@ -718,7 +723,7 @@ fn emit_server_log(app: &AppHandle, server_id: &str, line: &str) {
         "server-log",
         ServerLogEvent {
             server_id: server_id.to_string(),
-            line: line.to_string(),
+            line: localized,
         },
     );
 }

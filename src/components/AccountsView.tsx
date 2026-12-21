@@ -333,7 +333,7 @@ export function AccountsView({ store, onStoreChange, onNotify }: Props) {
                     ? msStage
                     : tr("Открыто окно Microsoft. Дождитесь загрузки формы, войдите в аккаунт и подтвердите доступ - после этого профиль подключится автоматически.", "Microsoft window is open. Sign in and confirm access to connect your profile automatically.")}
                 </p>
-                {msStage !== "Получаем профиль Minecraft..." && (
+                {msStage !== "Получаем профиль Minecraft..." && msStage !== "Fetching Minecraft profile..." && (
                   <div className="modal-footer">
                     <button
                       type="button"

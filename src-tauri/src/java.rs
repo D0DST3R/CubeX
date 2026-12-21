@@ -215,7 +215,7 @@ pub async fn ensure_java_runtime(
         let _ = a.emit(
             "launch-progress",
             crate::mojang::LaunchProgressEvent {
-                stage: format!("Скачивание Java {target_major}..."),
+                stage: crate::i18n::localize(&format!("Скачивание Java {target_major}...")),
                 current: 0,
                 total: 1,
             },

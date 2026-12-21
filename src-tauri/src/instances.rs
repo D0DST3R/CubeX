@@ -518,7 +518,7 @@ pub async fn import_instance_mrpack(
     };
     let emit_step = |msg: String| {
         if let Some(a) = app {
-            let _ = a.emit("modpack-install-log", msg);
+            let _ = a.emit("modpack-install-log", crate::i18n::localize(&msg));
         }
     };
 
@@ -724,7 +724,7 @@ pub async fn import_instance_mrpack(
                     } else {
                         format!("Не удалось скачать [{n}/{total_files}]: {fname}")
                     };
-                    let _ = a.emit("modpack-install-log", msg);
+                    let _ = a.emit("modpack-install-log", crate::i18n::localize(&msg));
                 }
                 Ok(())
             }
@@ -1081,7 +1081,7 @@ pub async fn import_instance_curseforge_zip(
 
     let emit_step = |msg: String| {
         if let Some(a) = app {
-            let _ = a.emit("modpack-install-log", msg);
+            let _ = a.emit("modpack-install-log", crate::i18n::localize(&msg));
         }
     };
     let is_cancelled = || {
@@ -1309,7 +1309,7 @@ pub async fn import_instance_curseforge_zip(
                     } else {
                         format!("Пропущено [{n}/{total_files}]: {fname}")
                     };
-                    let _ = a.emit("modpack-install-log", msg);
+                    let _ = a.emit("modpack-install-log", crate::i18n::localize(&msg));
                 }
                 Ok(())
             }

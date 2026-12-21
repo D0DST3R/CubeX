@@ -277,10 +277,12 @@ pub fn load_config() -> AppResult<LauncherConfig> {
     }
     let raw = fs::read_to_string(path)?;
     let cfg: LauncherConfig = serde_json::from_str(&raw)?;
+    crate::i18n::set_lang(cfg.language.as_deref());
     Ok(cfg)
 }
 
 pub fn save_config(cfg: &LauncherConfig) -> AppResult<()> {
+    crate::i18n::set_lang(cfg.language.as_deref());
     let path = config_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;

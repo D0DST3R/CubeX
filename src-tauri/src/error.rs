@@ -23,7 +23,7 @@ impl Serialize for LauncherError {
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        serializer.serialize_str(&crate::i18n::localize(&self.to_string()))
     }
 }
 

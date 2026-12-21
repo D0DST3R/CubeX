@@ -270,25 +270,13 @@ impl RamReservation {
 
     #[cfg(not(target_os = "windows"))]
     pub fn set_mb(&mut self, target_mb: u32) {
-        if target_mb == self.current_mb {
-            return;
-        }
+        // On Linux and macOS, pre-allocating and synchronously touching gigabytes
+        // inside the launcher triggers a massive page-fault / swap storm that freezes
+        // the desktop and makes the UI appear unresponsive. Let the OS and JVM (-Xmx)
+        // manage memory directly on Unix systems.
         self.buf.clear();
         self.buf.shrink_to_fit();
-        self.current_mb = 0;
-        if target_mb == 0 {
-            return;
-        }
-        let bytes = (target_mb as usize).saturating_mul(1024 * 1024);
-        let mut v = Vec::new();
-        if v.try_reserve_exact(bytes).is_ok() {
-            v.resize(bytes, 0);
-            for i in (0..bytes).step_by(4096) {
-                v[i] = 1;
-            }
-            self.buf = v;
-            self.current_mb = target_mb;
-        }
+        self.current_mb = target_mb;
     }
 }
 

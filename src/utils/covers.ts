@@ -34,7 +34,7 @@ export function fileToWebpDataUrl(file: File): Promise<string> {
         const ctx = canvas.getContext("2d");
         if (!ctx) {
           URL.revokeObjectURL(url);
-          reject(new Error("Canvas недоступен"));
+          reject(new Error("Canvas unavailable"));
           return;
         }
         const side = Math.min(img.naturalWidth, img.naturalHeight);
@@ -54,7 +54,7 @@ export function fileToWebpDataUrl(file: File): Promise<string> {
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
-      reject(new Error("Не удалось прочитать изображение"));
+      reject(new Error("Failed to read image"));
     };
     img.src = url;
   });

@@ -604,7 +604,7 @@ fn emit_progress(app: &AppHandle, stage: &str, current: usize, total: usize) {
     let _ = app.emit(
         "launch-progress",
         LaunchProgressEvent {
-            stage: stage.to_string(),
+            stage: crate::i18n::localize(stage),
             current,
             total,
         },
@@ -832,7 +832,7 @@ pub fn emit_log(app: &AppHandle, msg: &str) {
     let _ = app.emit(
         "download-log",
         DownloadLogEvent {
-            message: msg.to_string(),
+            message: crate::i18n::localize(msg),
         },
     );
 }
@@ -983,26 +983,32 @@ pub async fn download_version_resources(
             emit_progress(app, "Загрузка ресурсов", 0, total_assets);
 
             let sem = Arc::new(Semaphore::new(8));
+            let done_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             let mut asset_handles = Vec::with_capacity(total_assets);
             for (url, dest, sha) in pending_assets {
                 let c = Arc::clone(&client);
                 let s = Arc::clone(&sem);
+                let app_c = app.clone();
+                let dc = Arc::clone(&done_counter);
                 asset_handles.push(tokio::spawn(async move {
                     let _permit = s.acquire().await;
-                    download_file(&c, &url, &dest, Some(&sha)).await
+                    let res = download_file(&c, &url, &dest, Some(&sha)).await;
+                    let done = dc.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                    if done == 1 || done % 20 == 0 || done == total_assets {
+                        emit_progress(&app_c, "Загрузка ресурсов", done, total_assets);
+                    }
+                    res
                 }));
             }
 
-            for (idx, h) in asset_handles.into_iter().enumerate() {
+            for h in asset_handles {
                 if is_cancelled() {
                     return Err(LauncherError::Message("Загрузка отменена".to_string()));
                 }
                 h.await
                     .map_err(|e| LauncherError::Message(e.to_string()))??;
-                if idx % 40 == 0 || idx + 1 == total_assets {
-                    emit_progress(app, "Загрузка ресурсов", idx + 1, total_assets);
-                }
             }
+            emit_progress(app, "Загрузка ресурсов", total_assets, total_assets);
         } else {
             emit_progress(app, "Загрузка ресурсов", 1, 1);
         }

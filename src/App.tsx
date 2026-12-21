@@ -97,6 +97,10 @@ export function App() {
   const tr = (ru: string, en: string) => (lang === "en" ? en : ru);
   const t = getDict(config?.language);
 
+  useEffect(() => {
+    api.setUiLang(lang).catch(() => {});
+  }, [lang]);
+
   const handleQuickSelect = async (id: string) => {
     try {
       const next = await api.selectAccount(id);

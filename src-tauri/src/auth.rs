@@ -477,6 +477,68 @@ pub async fn complete_microsoft_live_auth(code: &str) -> AppResult<AccountStore>
     Ok(store)
 }
 
+pub async fn ensure_valid_mc_account(account: Account) -> AppResult<Account> {
+    if account.account_type != AccountType::Microsoft {
+        return Ok(account);
+    }
+
+    let client = http_client();
+    if let Some(ref token) = account.access_token {
+        if !token.is_empty() {
+            let check = client
+                .get("https://api.minecraftservices.com/minecraft/profile")
+                .bearer_auth(token)
+                .timeout(std::time::Duration::from_secs(6))
+                .send()
+                .await;
+            if let Ok(resp) = check {
+                if resp.status().is_success() {
+                    return Ok(account);
+                }
+            }
+        }
+    }
+
+    let refresh_tok = account.refresh_token.clone().ok_or_else(|| {
+        LauncherError::Message(
+            "Сессия Microsoft истекла. Перезайдите в аккаунт Microsoft.".to_string(),
+        )
+    })?;
+
+    let ms_resp: MsTokenResp = client
+        .post("https://login.live.com/oauth20_token.srf")
+        .form(&[
+            ("client_id", BUILTIN_MS_CLIENT_ID),
+            ("refresh_token", refresh_tok.as_str()),
+            ("grant_type", "refresh_token"),
+            ("redirect_uri", LIVE_REDIRECT_URI),
+            ("scope", LIVE_SCOPE),
+        ])
+        .timeout(std::time::Duration::from_secs(12))
+        .send()
+        .await?
+        .json()
+        .await?;
+
+    if ms_resp.error.is_some() {
+        return Err(LauncherError::Message(
+            "Сессия Microsoft истекла. Перезайдите в аккаунт Microsoft.".to_string(),
+        ));
+    }
+
+    let ms_access = ms_resp.access_token.ok_or_else(|| {
+        LauncherError::Message(
+            "Сессия Microsoft истекла. Перезайдите в аккаунт Microsoft.".to_string(),
+        )
+    })?;
+
+    let new_refresh = ms_resp.refresh_token.or(Some(refresh_tok));
+    let mut refreshed = exchange_ms_token_to_mc(&ms_access, new_refresh, false).await?;
+    refreshed.id = account.id.clone();
+    let _ = save_ms_account(refreshed.clone());
+    Ok(refreshed)
+}
+
 pub async fn upload_minecraft_skin(
     account_id: &str,
     file_path: &str,

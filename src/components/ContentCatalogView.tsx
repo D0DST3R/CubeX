@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { listen } from "@tauri-apps/api/event";
-import { Download, Package, Search } from "lucide-react";
+import { Download, Package, Search, Trash2 } from "lucide-react";
 import { api } from "../api";
 import { useLang } from "../i18n";
-import type { Instance, ModrinthHit } from "../types";
+import type { InstalledFile, Instance, ModrinthHit } from "../types";
 
 interface Props {
   onNotify: (msg: string, isError?: boolean) => void;
@@ -31,6 +31,9 @@ export function ContentCatalogView({ onNotify }: Props) {
   const [loadingMore, setLoadingMore] = useState(false);
   const [installingId, setInstallingId] = useState<string | null>(null);
   const [installedKeys, setInstalledKeys] = useState<string[]>([]);
+  const [subTab, setSubTab] = useState<"browse" | "installed">("browse");
+  const [installedFiles, setInstalledFiles] = useState<InstalledFile[]>([]);
+  const [loadingInstalled, setLoadingInstalled] = useState(false);
   const [modpackModalTitle, setModpackModalTitle] = useState<string | null>(null);
   const [modpackSteps, setModpackSteps] = useState<string[]>([]);
   const [modpackDone, setModpackDone] = useState(false);
@@ -74,6 +77,30 @@ export function ContentCatalogView({ onNotify }: Props) {
   }, [mode]);
 
   const selectedInstance = instances.find((i) => i.id === selectedId) ?? null;
+
+  const loadInstalled = async (inst: Instance | null, contentType: "mod" | "resourcepack" | "shader" | "modpack") => {
+    if (!inst || contentType === "modpack") {
+      setInstalledFiles([]);
+      return;
+    }
+    setLoadingInstalled(true);
+    try {
+      const list = await api.listInstanceContent(inst.id, contentType);
+      setInstalledFiles(list);
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setLoadingInstalled(false);
+    }
+  };
+
+  useEffect(() => {
+    if (mode !== "modpack" && selectedInstance) {
+      loadInstalled(selectedInstance, mode);
+    } else {
+      setInstalledFiles([]);
+    }
+  }, [selectedId, mode, instances.length]);
 
   const fetchPage = async (
     inst: Instance | null,
@@ -169,11 +196,12 @@ export function ContentCatalogView({ onNotify }: Props) {
           ...prev,
           `${selectedInstance.id}:${hit.projectId}`,
         ]);
+        loadInstalled(selectedInstance, mode);
         onNotify(tr(`Установлено в «${selectedInstance.name}»: ${filename}`, `Installed to "${selectedInstance.name}": ${filename}`));
       }
     } catch (e) {
       const msg = String(e);
-      if (modpackCancelledRef.current || msg.includes("отменена")) {
+      if (modpackCancelledRef.current || msg.includes("отменена") || msg.toLowerCase().includes("cancelled")) {
         setModpackModalTitle(null);
         onNotify(tr("Установка сборки отменена", "Modpack installation cancelled"));
       } else if (mode === "modpack") {
@@ -295,7 +323,30 @@ export function ContentCatalogView({ onNotify }: Props) {
               </div>
             )}
 
-            <form
+            {mode !== "modpack" && (
+              <div className="segmented">
+                <button
+                  type="button"
+                  className={`seg-btn ${subTab === "browse" ? "active" : ""}`}
+                  onClick={() => setSubTab("browse")}
+                >
+                  {tr("Каталог", "Browse")}
+                </button>
+                <button
+                  type="button"
+                  className={`seg-btn ${subTab === "installed" ? "active" : ""}`}
+                  onClick={() => {
+                    setSubTab("installed");
+                    loadInstalled(selectedInstance, mode);
+                  }}
+                >
+                  {tr("Установленные", "Installed")} ({installedFiles.length})
+                </button>
+              </div>
+            )}
+
+            {(mode === "modpack" || subTab === "browse") && (
+              <form
               className="catalog-search"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -322,7 +373,72 @@ export function ContentCatalogView({ onNotify }: Props) {
                 <Search size={16} />
               </button>
             </form>
+            )}
           </div>
+
+          {mode !== "modpack" && subTab === "installed" ? (
+            loadingInstalled ? (
+              <div className="modrinth-empty muted">{tr("Загрузка...", "Loading...")}</div>
+            ) : installedFiles.length === 0 ? (
+              <div className="modrinth-empty muted">
+                {tr("Для этой сборки пока ничего не установлено", "Nothing installed for this instance yet")}
+              </div>
+            ) : (
+              <div className="catalog-list">
+                {installedFiles.map((f) => (
+                  <div key={f.filename} className={`modrinth-item ${f.disabled ? "disabled-item" : ""}`}>
+                    <div className="modrinth-icon">
+                      <Package size={20} className="muted" />
+                    </div>
+                    <div className="modrinth-info">
+                      <div className="modrinth-title">
+                        <span>{f.filename}</span>
+                        <span className="muted small num">{(f.sizeBytes / 1024).toFixed(0)} KB</span>
+                      </div>
+                      <div className="modrinth-desc">
+                        {f.disabled ? tr("Выключен", "Disabled") : tr("Включён", "Enabled")}
+                      </div>
+                    </div>
+                    <div className="modrinth-action">
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={async () => {
+                          if (!selectedInstance) return;
+                          try {
+                            await api.toggleInstContent(selectedInstance.id, mode, f.filename);
+                            await loadInstalled(selectedInstance, mode);
+                          } catch (e) {
+                            onNotify(String(e), true);
+                          }
+                        }}
+                      >
+                        {f.disabled ? tr("Вкл", "Enable") : tr("Выкл", "Disable")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn icon-btn danger"
+                        title={tr("Удалить", "Delete")}
+                        onClick={async () => {
+                          if (!selectedInstance) return;
+                          try {
+                            await api.deleteInstanceContent(selectedInstance.id, mode, f.filename);
+                            await loadInstalled(selectedInstance, mode);
+                            onNotify(tr(`Удалено: ${f.filename}`, `Deleted: ${f.filename}`));
+                          } catch (e) {
+                            onNotify(String(e), true);
+                          }
+                        }}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+          ) : (
+            <>
 
           {mode === "mod" && selectedInstance?.loader === "vanilla" && (
             <div className="modrinth-notice">
@@ -393,6 +509,8 @@ export function ContentCatalogView({ onNotify }: Props) {
                 <div className="modrinth-empty muted">{tr("Загрузка...", "Loading...")}</div>
               )}
             </div>
+          )}
+          </>
           )}
         </>
       )}

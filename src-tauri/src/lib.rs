@@ -3,6 +3,7 @@ mod config;
 mod container;
 mod discord;
 mod error;
+mod i18n;
 mod instances;
 mod java;
 mod launch;
@@ -108,6 +109,11 @@ async fn is_winter_season() -> bool {
 #[tauri::command]
 fn get_system_memory() -> u32 {
     get_system_memory_mb()
+}
+
+#[tauri::command]
+fn set_ui_lang(lang: String) {
+    i18n::set_lang(Some(&lang));
 }
 
 #[tauri::command]
@@ -298,10 +304,10 @@ async fn ms_live_login(app: AppHandle) -> AppResult<()> {
             .on_page_load(move |_, payload| {
                 match payload.event() {
                     tauri::webview::PageLoadEvent::Started => {
-                        let _ = app_load.emit("ms-auth-stage", "Загрузка страницы входа Microsoft...");
+                        let _ = app_load.emit("ms-auth-stage", i18n::tr("Загрузка страницы входа Microsoft...", "Loading Microsoft sign-in page..."));
                     }
                     tauri::webview::PageLoadEvent::Finished => {
-                        let _ = app_load.emit("ms-auth-stage", "Страница загружена. Войдите в аккаунт Microsoft.");
+                        let _ = app_load.emit("ms-auth-stage", i18n::tr("Страница загружена. Войдите в аккаунт Microsoft.", "Page loaded. Sign in to your Microsoft account."));
                     }
                 }
             })
@@ -333,7 +339,7 @@ async fn ms_live_login(app: AppHandle) -> AppResult<()> {
 
                     let ah = app_nav.clone();
                     if let Some(auth_code) = code {
-                        let _ = ah.emit("ms-auth-stage", "Получаем профиль Minecraft...");
+                        let _ = ah.emit("ms-auth-stage", i18n::tr("Получаем профиль Minecraft...", "Fetching Minecraft profile..."));
                         tauri::async_runtime::spawn(async move {
                             match complete_microsoft_live_auth(&auth_code).await {
                                 Ok(store) => {
@@ -543,6 +549,7 @@ async fn play_instance(
     quick_play_server: Option<String>,
 ) -> AppResult<()> {
     let account = get_active_account()?;
+    let account = auth::ensure_valid_mc_account(account).await?;
     launch::launch_instance(&app, &instance_id, &account, quick_play_server).await
 }
 
@@ -1160,6 +1167,7 @@ pub fn run() {
             is_winter_season,
             get_system_memory,
             get_config,
+            set_ui_lang,
             update_config,
             export_profile,
             import_profile,

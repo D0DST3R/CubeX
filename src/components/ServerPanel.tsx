@@ -1364,7 +1364,7 @@ export function ServerPanel({
             {(() => {
               const totalRamGb = Math.max(2, Math.floor((specs.totalRamMb / 1024) * 2) / 2);
               const memGb = Math.max(1, Math.min(totalRamGb, Math.round((resMemoryMb / 1024) * 2) / 2));
-              const maxDiskGb = Math.max(5, Math.min(2000, specs.freeDiskGb));
+              const maxDiskGb = Math.max(1, Math.min(2000, specs.freeDiskGb));
               return (
                 <>
                   <div className="setting-row">
@@ -1414,11 +1414,11 @@ export function ServerPanel({
                       <input
                         type="range"
                         className="styled-range"
-                        min={5}
+                        min={1}
                         max={maxDiskGb}
-                        step={5}
+                        step={1}
                         value={Math.min(resDiskLimitGb, maxDiskGb)}
-                        onChange={(e) => setResDiskLimitGb(Number(e.target.value))}
+                        onChange={(e) => setResDiskLimitGb(Math.min(Number(e.target.value), maxDiskGb))}
                       />
                       <span className="value-badge num">{Math.min(resDiskLimitGb, maxDiskGb)} {tr("ГБ", "GB")}</span>
                     </div>

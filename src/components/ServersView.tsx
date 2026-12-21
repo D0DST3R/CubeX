@@ -45,7 +45,7 @@ export function ServersView({ onNotify }: Props) {
   const [specs, setSpecs] = useState<SystemSpecs>({
     totalRamMb: 16384,
     cpuThreads: 8,
-    gpuName: "Встроенная графика",
+    gpuName: tr("Встроенная графика", "Integrated graphics"),
     freeDiskGb: 100,
   });
   const [mcVersions, setMcVersions] = useState<McVersionEntry[]>([]);
@@ -94,6 +94,8 @@ export function ServersView({ onNotify }: Props) {
     api.getPcSpecs().then((s) => {
       setSpecs(s);
       setCpuThreads(Math.max(1, Math.floor(s.cpuThreads / 2)));
+      const maxD = Math.max(1, Math.min(2000, s.freeDiskGb));
+      setDiskLimitGb((prev) => Math.min(prev, maxD));
     });
     api.listMcVersions().then((list) => {
       setMcVersions(list);
@@ -194,8 +196,8 @@ export function ServersView({ onNotify }: Props) {
     try {
       const freeGb = await api.getDiskFreeGb(dirPath.trim() ? dirPath.trim() : null);
       setSpecs((prev) => ({ ...prev, freeDiskGb: freeGb }));
-      const newMax = Math.max(5, Math.min(2000, freeGb));
-      setDiskLimitGb((prev) => Math.max(5, Math.min(prev, newMax)));
+      const newMax = Math.max(1, Math.min(2000, freeGb));
+      setDiskLimitGb((prev) => Math.max(1, Math.min(prev, newMax)));
     } catch {
       // ignore
     }
@@ -204,6 +206,7 @@ export function ServersView({ onNotify }: Props) {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const safeDiskGb = Math.max(1, Math.min(diskLimitGb, Math.max(1, Math.min(2000, specs.freeDiskGb))));
       const created = await api.createServer({
         name,
         mcVersion,
@@ -212,7 +215,7 @@ export function ServersView({ onNotify }: Props) {
         memoryMb,
         cpuThreads,
         gpuMode,
-        diskLimitGb,
+        diskLimitGb: safeDiskGb,
         eulaAccepted,
         port,
         customDir: customDir.trim() ? customDir.trim() : null,
@@ -236,7 +239,7 @@ export function ServersView({ onNotify }: Props) {
         setActiveServerId(created.id);
       } catch (err) {
         const msg = String(err);
-        if (setupCancelledRef.current || msg.includes("отменена")) {
+        if (setupCancelledRef.current || msg.includes("отменена") || msg.toLowerCase().includes("cancelled")) {
           await loadServers();
           onNotify(tr("Установка сервера отменена", "Server installation cancelled"));
         } else {
@@ -284,7 +287,7 @@ export function ServersView({ onNotify }: Props) {
 
   const totalRamGb = Math.max(2, Math.floor((specs.totalRamMb / 1024) * 2) / 2);
   const memGb = Math.max(1, Math.min(totalRamGb, Math.round((memoryMb / 1024) * 2) / 2));
-  const maxDiskGb = Math.max(5, Math.min(2000, specs.freeDiskGb));
+  const maxDiskGb = Math.max(1, Math.min(2000, specs.freeDiskGb));
   const releaseVersions = mcVersions.filter(
     (v) => v.type === "release" && (supportedMcSet ? supportedMcSet.has(v.id) : true)
   );
@@ -543,13 +546,13 @@ export function ServersView({ onNotify }: Props) {
                       <input
                         type="range"
                         className="styled-range"
-                        min={5}
+                        min={1}
                         max={maxDiskGb}
-                        step={5}
+                        step={1}
                         value={Math.min(diskLimitGb, maxDiskGb)}
-                        onChange={(e) => setDiskLimitGb(Number(e.target.value))}
+                        onChange={(e) => setDiskLimitGb(Math.min(Number(e.target.value), maxDiskGb))}
                       />
-                      <span className="value-badge num">{diskLimitGb} {tr("ГБ", "GB")}</span>
+                      <span className="value-badge num">{Math.min(diskLimitGb, maxDiskGb)} {tr("ГБ", "GB")}</span>
                     </div>
                   </div>
                 </div>

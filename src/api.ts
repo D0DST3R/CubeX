@@ -32,6 +32,7 @@ export const api = {
   isWinterSeason: () => invoke<boolean>("is_winter_season"),
   getSystemMemory: () => invoke<number>("get_system_memory"),
   getConfig: () => invoke<LauncherConfig>("get_config"),
+  setUiLang: (lang: string) => invoke<void>("set_ui_lang", { lang }),
   updateConfig: (cfg: LauncherConfig) => invoke<LauncherConfig>("update_config", { cfg }),
   exportProfile: (destPath: string) => invoke<void>("export_profile", { destPath }),
   importProfile: (srcPath: string) => invoke<LauncherConfig>("import_profile", { srcPath }),

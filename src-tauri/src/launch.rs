@@ -379,15 +379,15 @@ pub async fn launch_instance(
         .unwrap_or_else(|| vanilla.main_class.clone());
 
     let log_path = instance.path.join("latest_launch.log");
-    let mut header = format!(
+    let mut header = crate::i18n::localize(&format!(
         "[CubeX] Запуск сборки «{}» (Minecraft {}, Java {}: {})\n",
         instance.name, instance.mc_version, found_major, java_bin
-    );
+    ));
     if found_major < required_java {
-        header.push_str(&format!(
+        header.push_str(&crate::i18n::localize(&format!(
             "[CubeX] ВНИМАНИЕ: Для Minecraft {} требуется Java {}, а используется Java {}!\n",
             instance.mc_version, required_java, found_major
-        ));
+        )));
     }
     fs::write(&log_path, &header)?;
 
@@ -490,7 +490,7 @@ pub async fn launch_instance(
         crate::discord::update_presence(
             &d_state,
             cfg.discord_rpc,
-            &format!("Играет в {}", instance.name),
+            &crate::i18n::localize(&format!("Играет в {}", instance.name)),
             &format!("Minecraft {} {}", instance.mc_version, loader_str),
         );
     }
@@ -557,7 +557,11 @@ pub async fn launch_instance(
             .unwrap_or(-1);
 
         if let Ok(mut f) = log_file.lock() {
-            let _ = writeln!(f, "[CubeX] Процесс завершился с кодом {exit_code}");
+            let _ = writeln!(
+                f,
+                "{}",
+                crate::i18n::localize(&format!("[CubeX] Процесс завершился с кодом {exit_code}"))
+            );
         }
 
         let running = app_handle.state::<RunningState>();
@@ -583,7 +587,7 @@ pub async fn launch_instance(
             crate::discord::update_presence(
                 &d_state,
                 latest_cfg.discord_rpc,
-                "В меню лаунчера",
+                crate::i18n::tr("В меню лаунчера", "In launcher menu"),
                 "CubeX Launcher",
             );
         }

@@ -800,7 +800,7 @@ pub async fn install_curseforge_modpack(
     use tauri::Emitter;
     let emit = |msg: &str| {
         if let Some(a) = app {
-            let _ = a.emit("modpack-install-log", msg.to_string());
+            let _ = a.emit("modpack-install-log", crate::i18n::localize(msg));
         }
     };
     let is_cancelled = || {

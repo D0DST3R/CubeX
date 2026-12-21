@@ -14,8 +14,8 @@
 
 Grab the latest release for your OS from the [GitHub Releases](https://github.com/D0DST3R/CubeX/releases/latest) page:
 
-- **Windows (NSIS, recommended)**: `CubeX_0.4.0_x64-setup.exe`
-- **Windows (MSI)**: `CubeX_0.4.0_x64_en-US.msi`
+- **Windows (NSIS, recommended)**: `CubeX_0.4.1_x64-setup.exe`
+- **Windows (MSI)**: `CubeX_0.4.1_x64_en-US.msi`
 - **Windows (Winget)**:
   ```powershell
   winget install D0DST3R.CubeX
@@ -97,7 +97,7 @@ CubeX automatically checks GitHub Releases for new versions on startup.
 
 ## Quick Start
 
-1. Download and run the installer for your OS (`CubeX_0.4.0_x64-setup.exe`, `.AppImage`/`.deb`, or `.dmg`) from [Releases](https://github.com/D0DST3R/CubeX/releases/latest).
+1. Download and run the installer for your OS (`CubeX_0.4.1_x64-setup.exe`, `.AppImage`/`.deb`, or `.dmg`) from [Releases](https://github.com/D0DST3R/CubeX/releases/latest).
 2. Sign in with your **Microsoft account** or add an **Offline account** in the **Accounts** tab.
 3. Configure your default RAM and `options.txt` settings once in **Settings**.
 4. Open **Instances -> Create Instance** (or grab a ready modpack from **Discover -> Modpacks**) and press **Play**.
