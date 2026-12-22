@@ -11,6 +11,7 @@ import {
   FileText,
   FolderOpen,
   Layers,
+  Loader2,
   MoreVertical,
   Package,
   Play,
@@ -65,6 +66,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   const [instances, setInstances] = useState<Instance[]>([]);
   const [loading, setLoading] = useState(true);
   const [runningIds, setRunningIds] = useState<string[]>([]);
+  const [launchingIds, setLaunchingIds] = useState<string[]>([]);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [menuPos, setMenuPos] = useState<{
     top?: number;
@@ -215,16 +217,18 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   }, [downloadLogs]);
 
   useEffect(() => {
-    if (!showCreate || mcVersions.length > 0) return;
+    if ((!showCreate && !editing) || mcVersions.length > 0) return;
     api
       .listMcVersions()
       .then((list) => {
         setMcVersions(list);
-        const firstRel = list.find((v) => v.type === "release");
-        if (firstRel) setMcVersion(firstRel.id);
+        if (!editing) {
+          const firstRel = list.find((v) => v.type === "release");
+          if (firstRel) setMcVersion(firstRel.id);
+        }
       })
       .catch((e) => onNotify(String(e), true));
-  }, [showCreate]);
+  }, [showCreate, editing]);
 
   useEffect(() => {
     if (!showCreate && !editing) return;
@@ -377,6 +381,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!name.trim()) {
+      onNotify(tr("Укажите название сборки", "Enter an instance name"), true);
+      return;
+    }
     try {
       const created = await api.createInstance({
         name,
@@ -404,6 +412,10 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
+    if (!name.trim()) {
+      onNotify(tr("Название сборки не может быть пустым", "Instance name cannot be empty"), true);
+      return;
+    }
     try {
       await api.updateInstance({
         id: editing.id,
@@ -416,6 +428,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
         windowHeight: customSettings ? windowHeight : null,
         gameOptions: customSettings ? gameOptions : null,
         cover,
+        mcVersion,
         loader,
         loaderVersion: loader === "vanilla" ? null : loaderVersion || null,
       });
@@ -450,17 +463,20 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   };
 
   const handlePlay = async (inst: Instance) => {
-    if (runningIds.includes(inst.id)) return;
+    if (runningIds.includes(inst.id) || launchingIds.includes(inst.id)) return;
     if (!inst.ready) {
       await startDownload(inst, true);
       return;
     }
+    setLaunchingIds((prev) => (prev.includes(inst.id) ? prev : [...prev, inst.id]));
+    onNotify(tr(`Запуск ${inst.name}...`, `Launching ${inst.name}...`));
     try {
       await api.playInstance(inst.id);
-      onNotify(tr(`Запуск ${inst.name}...`, `Launching ${inst.name}...`));
       await loadInstances();
     } catch (err) {
       onNotify(String(err), true);
+    } finally {
+      setLaunchingIds((prev) => prev.filter((id) => id !== inst.id));
     }
   };
 
@@ -594,7 +610,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
   };
 
   useEffect(() => {
-    if (!showCreate) return;
+    if (!showCreate && !editing) return;
     if (loader === "vanilla") {
       setSupportedMcSet(null);
       return;
@@ -708,14 +724,20 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                     <button
                       className="btn primary icon-btn"
                       title={
-                        inst.ready
-                          ? tr("Играть", "Play")
-                          : tr("Докачать и играть", "Finish download and play")
+                        launchingIds.includes(inst.id)
+                          ? tr("Запуск...", "Launching...")
+                          : inst.ready
+                            ? tr("Играть", "Play")
+                            : tr("Докачать и играть", "Finish download and play")
                       }
-                      disabled={isDownloading || downloadingId !== null}
+                      disabled={isDownloading || downloadingId !== null || launchingIds.includes(inst.id)}
                       onClick={() => handlePlay(inst)}
                     >
-                      <Play size={16} />
+                      {launchingIds.includes(inst.id) ? (
+                        <Loader2 size={16} className="spin" />
+                      ) : (
+                        <Play size={16} />
+                      )}
                     </button>
                   )}
                   <button
@@ -916,6 +938,7 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
 
               <form
                 className="modal-body"
+                noValidate
                 onSubmit={editing ? handleSaveEdit : handleCreate}
               >
                 <div className="field">
@@ -942,57 +965,55 @@ export function InstancesView({ config, totalRamMb, onNotify }: Props) {
                   onError={(m) => onNotify(m, true)}
                 />
 
-                {!editing && (
-                  <>
-                    <div className="field">
-                      <div className="label-row">
-                        <label>{tr("Версия Minecraft", "Minecraft version")}</label>
-                        <label className="inline-check">
-                          <input
-                            type="checkbox"
-                            checked={!onlyReleases}
-                            onChange={(e) => setOnlyReleases(!e.target.checked)}
-                          />
-                          <span>{tr("Показывать снапшоты", "Show snapshots")}</span>
-                        </label>
-                      </div>
-                      <select
-                        className="styled-select"
-                        value={mcVersion}
-                        onChange={(e) => setMcVersion(e.target.value)}
-                      >
-                        {filteredVersions.length === 0 ? (
-                          <option value={mcVersion}>{mcVersion}</option>
-                        ) : (
-                          filteredVersions.map((v) => (
-                            <option key={v.id} value={v.id}>
-                              {v.id} {v.type !== "release" ? `(${v.type})` : ""}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </div>
+                <div className="field">
+                  <div className="label-row">
+                    <label>{tr("Версия Minecraft", "Minecraft version")}</label>
+                    <label className="inline-check">
+                      <input
+                        type="checkbox"
+                        checked={!onlyReleases}
+                        onChange={(e) => setOnlyReleases(!e.target.checked)}
+                      />
+                      <span>{tr("Показывать снапшоты", "Show snapshots")}</span>
+                    </label>
+                  </div>
+                  <select
+                    className="styled-select"
+                    value={mcVersion}
+                    onChange={(e) => setMcVersion(e.target.value)}
+                  >
+                    {filteredVersions.length === 0 ? (
+                      <option value={mcVersion}>{mcVersion}</option>
+                    ) : (
+                      filteredVersions.map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.id} {v.type !== "release" ? `(${v.type})` : ""}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
 
-                    <div className="field">
-                      <label>{tr("Папка сборки (необязательно)", "Instance folder (optional)")}</label>
-                      <div className="input-with-btn">
-                        <input
-                          type="text"
-                          readOnly
-                          className="mono"
-                          placeholder={tr(`По умолчанию: ${config.instancesDir}`, `Default: ${config.instancesDir}`)}
-                          value={customDir}
-                        />
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={pickCustomFolder}
-                        >
-                          {tr("Выбрать", "Browse")}
-                        </button>
-                      </div>
+                {!editing && (
+                  <div className="field">
+                    <label>{tr("Папка сборки (необязательно)", "Instance folder (optional)")}</label>
+                    <div className="input-with-btn">
+                      <input
+                        type="text"
+                        readOnly
+                        className="mono"
+                        placeholder={tr(`По умолчанию: ${config.instancesDir}`, `Default: ${config.instancesDir}`)}
+                        value={customDir}
+                      />
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={pickCustomFolder}
+                      >
+                        {tr("Выбрать", "Browse")}
+                      </button>
                     </div>
-                  </>
+                  </div>
                 )}
 
                 <div className="field">

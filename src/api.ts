@@ -7,6 +7,8 @@ import type {
   GameOptions,
   InstanceBackupEntry,
   InstalledFile,
+  InstanceSnapshot,
+  ServerLagReport,
   Instance,
   JavaInstallation,
   LauncherConfig,
@@ -65,6 +67,7 @@ export const api = {
     windowHeight: number | null;
     gameOptions: GameOptions | null;
     cover?: string | null;
+    mcVersion?: string | null;
     loader?: ModLoader;
     loaderVersion?: string | null;
   }) => invoke<Instance>("save_instance_changes", { req }),
@@ -110,6 +113,16 @@ export const api = {
     invoke<MinecraftCape[]>("equip_cape", { accountId, capeId }),
   updateInstMods: (instanceId: string) =>
     invoke<number>("update_inst_mods", { instanceId }),
+  listInstSnapshots: (id: string) =>
+    invoke<InstanceSnapshot[]>("list_inst_snapshots", { id }),
+  createInstSnapshot: (id: string, label?: string | null) =>
+    invoke<InstanceSnapshot>("create_inst_snapshot", { id, label: label ?? null }),
+  restoreInstSnapshot: (id: string, snapshotId: string) =>
+    invoke<InstanceSnapshot>("restore_inst_snapshot", { id, snapshotId }),
+  deleteInstSnapshot: (id: string, snapshotId: string) =>
+    invoke<void>("delete_inst_snapshot", { id, snapshotId }),
+  serverInspectLag: (id: string) =>
+    invoke<ServerLagReport>("server_inspect_lag", { id }),
   updateSrvContent: (id: string) =>
     invoke<number>("update_srv_content", { id }),
   importLocalInstanceFile: (

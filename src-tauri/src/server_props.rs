@@ -65,7 +65,7 @@ pub struct ServerProperties {
 impl Default for ServerProperties {
     fn default() -> Self {
         Self {
-            motd: "Сервер CubeX".to_string(),
+            motd: crate::i18n::tr("Сервер CubeX", "CubeX Server").to_string(),
             server_port: 25565,
             server_ip: String::new(),
             max_players: 20,

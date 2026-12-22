@@ -253,7 +253,7 @@ pub fn get_system_specs() -> SystemSpecs {
         .map(|n| n.get() as u32)
         .unwrap_or(4);
 
-    let mut gpu_name = "Встроенная графика".to_string();
+    let mut gpu_name = crate::i18n::tr("Встроенная графика", "Integrated graphics").to_string();
     #[cfg(target_os = "windows")]
     {
         let mut cmd = Command::new("powershell");
@@ -2792,5 +2792,175 @@ pub fn create_instance_from_server(
     Ok(CreateFromServerResult {
         instance,
         copied_mods,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegionInfo {
+    pub dimension: String,
+    pub filename: String,
+    pub size_mb: f64,
+    pub center_x: i64,
+    pub center_z: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerLagReport {
+    pub region_files: Vec<RegionInfo>,
+    pub total_world_mb: f64,
+    pub overload_warnings: Vec<String>,
+    pub last_tps: Option<String>,
+    pub spark_present: bool,
+    pub recommendations: Vec<String>,
+}
+
+fn scan_region_dir(dir: &Path, dimension: &str, out: &mut Vec<RegionInfo>) -> u64 {
+    let mut total = 0u64;
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("r.") || !name.ends_with(".mca") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let len = meta.len();
+        total += len;
+        let mut parts = name.trim_start_matches("r.").trim_end_matches(".mca").split('.');
+        let rx: i64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let rz: i64 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        out.push(RegionInfo {
+            dimension: dimension.to_string(),
+            filename: name,
+            size_mb: ((len as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+            center_x: rx * 512 + 256,
+            center_z: rz * 512 + 256,
+        });
+    }
+    total
+}
+
+pub fn inspect_server_lag(app: &AppHandle, server_id: &str) -> AppResult<ServerLagReport> {
+    let srv = get_server(server_id)?;
+    let en = crate::i18n::is_en();
+
+    let props = get_server_properties(server_id).unwrap_or_default();
+    let world_name = if props.level_name.trim().is_empty() {
+        "world".to_string()
+    } else {
+        props.level_name.trim().to_string()
+    };
+
+    let mut regions = Vec::new();
+    let mut total_bytes = 0u64;
+    total_bytes += scan_region_dir(&srv.path.join(&world_name).join("region"), "Overworld", &mut regions);
+    total_bytes += scan_region_dir(&srv.path.join(&world_name).join("DIM-1").join("region"), "Nether", &mut regions);
+    total_bytes += scan_region_dir(&srv.path.join(&world_name).join("DIM1").join("region"), "End", &mut regions);
+    total_bytes += scan_region_dir(&srv.path.join(format!("{world_name}_nether")).join("DIM-1").join("region"), "Nether", &mut regions);
+    total_bytes += scan_region_dir(&srv.path.join(format!("{world_name}_the_end")).join("DIM1").join("region"), "End", &mut regions);
+
+    regions.sort_by(|a, b| b.size_mb.partial_cmp(&a.size_mb).unwrap_or(std::cmp::Ordering::Equal));
+    regions.truncate(12);
+
+    let mut lines: Vec<String> = Vec::new();
+    {
+        let mgr = app.state::<ServerManagerState>();
+        if let Ok(guard) = mgr.0.lock() {
+            if let Some(h) = guard.get(server_id) {
+                lines.extend(h.logs.iter().cloned());
+            }
+        };
+    }
+    if lines.len() < 100 {
+        let log_file = srv.path.join("logs").join("latest.log");
+        if let Ok(raw) = fs::read_to_string(&log_file) {
+            for l in raw.lines().rev().take(400) {
+                lines.push(l.to_string());
+            }
+        }
+    }
+
+    let mut overload_warnings = Vec::new();
+    let mut last_tps: Option<String> = None;
+    for l in &lines {
+        let low = l.to_ascii_lowercase();
+        if low.contains("can't keep up!") || low.contains("outofmemoryerror") || low.contains("gc pause") || low.contains("moving too quickly") {
+            if overload_warnings.len() < 12 && !overload_warnings.contains(l) {
+                overload_warnings.push(l.clone());
+            }
+        }
+        if low.contains("tps from last") || low.contains("overall tps") {
+            last_tps = Some(l.clone());
+        }
+    }
+
+    let mut spark_present = false;
+    for dir_name in ["plugins", "mods"] {
+        let d = srv.path.join(dir_name);
+        if let Ok(entries) = fs::read_dir(d) {
+            for e in entries.flatten() {
+                let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                if n.contains("spark") && n.ends_with(".jar") {
+                    spark_present = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut recommendations = Vec::new();
+    if let Some(top) = regions.first() {
+        if top.size_mb >= 12.0 {
+            recommendations.push(if en {
+                format!(
+                    "Heaviest region {} ({} MB) near X:{} Z:{}. Inspect farms, redstone clocks, or mob buildup there.",
+                    top.filename, top.size_mb, top.center_x, top.center_z
+                )
+            } else {
+                format!(
+                    "Самый тяжёлый регион {} ({} МБ) рядом с X:{} Z:{}. Проверьте фермы, редстоун-часы и скопления мобов.",
+                    top.filename, top.size_mb, top.center_x, top.center_z
+                )
+            });
+        }
+    }
+    if !overload_warnings.is_empty() {
+        recommendations.push(if en {
+            "Server overload warnings found in logs. Lower view-distance/simulation-distance in server.properties or switch JVM preset to Aikar's Flags.".to_string()
+        } else {
+            "В логах найдены предупреждения о перегрузке. Уменьшите view-distance / simulation-distance в server.properties или включите пресет JVM Aikar's Flags.".to_string()
+        });
+    }
+    if !spark_present {
+        recommendations.push(if en {
+            "Install the Spark plugin/mod from the Core & Plugins tab for live tick profiling.".to_string()
+        } else {
+            "Установите плагин/мод Spark во вкладке «Ядро и плагины» для детального профилирования тиков.".to_string()
+        });
+    }
+    if recommendations.is_empty() {
+        recommendations.push(if en {
+            "No obvious lag sources found in logs or region sizes.".to_string()
+        } else {
+            "Явных источников лагов в логах и размерах регионов не обнаружено.".to_string()
+        });
+    }
+
+    Ok(ServerLagReport {
+        region_files: regions,
+        total_world_mb: ((total_bytes as f64) / (1024.0 * 1024.0) * 10.0).round() / 10.0,
+        overload_warnings,
+        last_tps,
+        spark_present,
+        recommendations,
     })
 }

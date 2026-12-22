@@ -48,6 +48,7 @@ import type {
   ServerConfig,
   ServerCore,
   ServerFileEntry,
+  ServerLagReport,
   ServerMetrics,
   ServerProperties,
   SystemSpecs,
@@ -297,6 +298,20 @@ export function ServerPanel({
   const [fwIpNote, setFwIpNote] = useState<string>("");
 
   const [creatingClient, setCreatingClient] = useState(false);
+  const [lagReport, setLagReport] = useState<ServerLagReport | null>(null);
+  const [analyzingLag, setAnalyzingLag] = useState(false);
+
+  const handleAnalyzeLag = async () => {
+    setAnalyzingLag(true);
+    try {
+      const report = await api.serverInspectLag(server.id);
+      setLagReport(report);
+    } catch (e) {
+      onNotify(String(e), true);
+    } finally {
+      setAnalyzingLag(false);
+    }
+  };
 
   const handleCreateClientInstance = async () => {
     setCreatingClient(true);
@@ -1251,6 +1266,82 @@ export function ServerPanel({
               {tr(`Игроков онлайн: ${metrics.onlinePlayers.length}`, `Online players: ${metrics.onlinePlayers.length}`)}
             </div>
           </div>
+
+          <div className="settings-section" style={{ gridColumn: "1 / -1", marginTop: 8 }}>
+            <div className="setting-row" style={{ marginBottom: 8 }}>
+              <div className="setting-meta">
+                <div className="setting-label">{tr("Инспектор лагов мира", "World lag inspector")}</div>
+                <div className="setting-hint">
+                  {tr(
+                    "Анализирует размеры регионов (.mca), координаты тяжёлых зон, предупреждения TPS и перегрузки в логах",
+                    "Analyzes world region files (.mca), heavy coordinates, TPS and overload warnings in logs"
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={analyzingLag}
+                onClick={handleAnalyzeLag}
+              >
+                <Activity size={14} />
+                {analyzingLag
+                  ? tr("Анализ...", "Analyzing...")
+                  : tr("Найти источник лагов", "Inspect lag")}
+              </button>
+            </div>
+
+            {lagReport && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                <div className="muted small num">
+                  {tr(`Размер мира: ${lagReport.totalWorldMb} МБ`, `World size: ${lagReport.totalWorldMb} MB`)}
+                  {" | "}
+                  {tr(`Предупреждений перегрузки: ${lagReport.overloadWarnings.length}`, `Overload warnings: ${lagReport.overloadWarnings.length}`)}
+                  {" | "}
+                  {tr(
+                    `Spark: ${lagReport.sparkPresent ? "установлен" : "не установлен"}`,
+                    `Spark: ${lagReport.sparkPresent ? "installed" : "not installed"}`
+                  )}
+                </div>
+
+                {lagReport.lastTps && (
+                  <div className="setting-hint mono">{lagReport.lastTps}</div>
+                )}
+
+                {lagReport.recommendations.map((rec, i) => (
+                  <div key={i} className="modrinth-notice">{rec}</div>
+                ))}
+
+                {lagReport.regionFiles.length > 0 && (
+                  <div className="installed-items">
+                    {lagReport.regionFiles.slice(0, 6).map((rf) => (
+                      <div key={`${rf.dimension}-${rf.filename}`} className="installed-row">
+                        <div className="mono small">
+                          {rf.dimension}: {rf.filename} (X:{rf.centerX} Z:{rf.centerZ})
+                        </div>
+                        <div className="installed-right">
+                          <span className="value-badge num">{rf.sizeMb} {tr("МБ", "MB")}</span>
+                          <button
+                            type="button"
+                            className="btn small-btn"
+                            onClick={() => {
+                              navigator.clipboard
+                                .writeText(`/tp @s ${rf.centerX} 100 ${rf.centerZ}`)
+                                .catch(() => {});
+                              onNotify(tr("Команда телепорта скопирована", "Teleport command copied"));
+                            }}
+                          >
+                            <Copy size={12} />
+                            /tp
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1638,7 +1729,7 @@ export function ServerPanel({
       )}
 
       {tab === "properties" && propsDraft && (
-        <form ref={propsFormRef} className="settings-groups" onSubmit={handleSaveProps}>
+        <form ref={propsFormRef} className="settings-groups" noValidate onSubmit={handleSaveProps}>
           <div className="settings-section">
             <div className="view-header">
               <div className="group-title">{tr("Настройки server.properties", "server.properties settings")}</div>
@@ -3051,7 +3142,7 @@ export function ServerPanel({
                   <X size={16} />
                 </button>
               </div>
-              <form className="modal-body" onSubmit={handleCreateFolder}>
+              <form className="modal-body" noValidate onSubmit={handleCreateFolder}>
                 <div className="field">
                   <label>{tr("Имя папки", "Folder name")}</label>
                   <input

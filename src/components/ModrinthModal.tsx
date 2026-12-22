@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { Download, Package, Search, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { useLang } from "../i18n";
-import type { Instance, InstalledFile, ModrinthHit } from "../types";
+import type { Instance, InstanceSnapshot, InstalledFile, ModrinthHit } from "../types";
 import { useFileDrop } from "../utils/useDragDrop";
 
 interface Props {
@@ -44,6 +44,17 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
   const [installedPacks, setInstalledPacks] = useState<InstalledFile[]>([]);
   const [installedShaders, setInstalledShaders] = useState<InstalledFile[]>([]);
   const [updatingMods, setUpdatingMods] = useState(false);
+  const [snapshots, setSnapshots] = useState<InstanceSnapshot[]>([]);
+  const [restoringSnap, setRestoringSnap] = useState<string | null>(null);
+
+  const loadSnapshots = async () => {
+    try {
+      const list = await api.listInstSnapshots(instance.id);
+      setSnapshots(list);
+    } catch {
+      // ignore
+    }
+  };
 
   const targetDropType: "mod" | "resourcepack" | "shader" =
     tab === "resourcepack" ? "resourcepack" : tab === "shader" ? "shader" : "mod";
@@ -120,6 +131,7 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
   useEffect(() => {
     if (tab === "installed") {
       loadInstalled();
+      loadSnapshots();
     } else {
       runSearch(tab, query, 0, false);
     }
@@ -301,7 +313,87 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
 
           {tab === "installed" ? (
             <div className="installed-lists">
-              <div className="view-header">
+              <div className="view-header" style={{ marginTop: 18 }}>
+                <div className="group-title">
+                  {tr("Снапшоты сборки (откат модов и config)", "Instance snapshots (mods & config rollback)")} ({snapshots.length})
+                </div>
+                <button
+                  type="button"
+                  className="btn small-btn"
+                  onClick={async () => {
+                    try {
+                      await api.createInstSnapshot(
+                        instance.id,
+                        tr("Ручной снапшот", "Manual snapshot")
+                      );
+                      await loadSnapshots();
+                      onNotify(tr("Снапшот создан", "Snapshot created"));
+                    } catch (e) {
+                      onNotify(String(e), true);
+                    }
+                  }}
+                >
+                  {tr("Создать снапшот", "Create snapshot")}
+                </button>
+              </div>
+              {snapshots.length === 0 ? (
+                <p className="muted small">
+                  {tr(
+                    "Снапшоты создаются автоматически перед нажатием «Обновить моды».",
+                    "Snapshots are created automatically before clicking \"Update mods\"."
+                  )}
+                </p>
+              ) : (
+                <div className="installed-items">
+                  {snapshots.map((sn) => (
+                    <div key={sn.id} className="installed-row">
+                      <div>
+                        <div className="small">{sn.label}</div>
+                        <div className="muted small num">
+                          {new Date(sn.createdAt).toLocaleString()} | {sn.modCount} {tr("модов", "mods")} | {sn.sizeMb} {tr("МБ", "MB")}
+                        </div>
+                      </div>
+                      <div className="installed-right">
+                        <button
+                          type="button"
+                          className="btn small-btn"
+                          disabled={restoringSnap === sn.id}
+                          onClick={async () => {
+                            setRestoringSnap(sn.id);
+                            try {
+                              await api.restoreInstSnapshot(instance.id, sn.id);
+                              await loadInstalled();
+                              onNotify(tr("Сборка откачена к снапшоту", "Instance rolled back to snapshot"));
+                            } catch (e) {
+                              onNotify(String(e), true);
+                            } finally {
+                              setRestoringSnap(null);
+                            }
+                          }}
+                        >
+                          {restoringSnap === sn.id ? tr("Откат...", "Restoring...") : tr("Откатить", "Rollback")}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn icon-btn danger"
+                          title={tr("Удалить снапшот", "Delete snapshot")}
+                          onClick={async () => {
+                            try {
+                              await api.deleteInstSnapshot(instance.id, sn.id);
+                              await loadSnapshots();
+                            } catch (e) {
+                              onNotify(String(e), true);
+                            }
+                          }}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="view-header" style={{ marginTop: 18 }}>
                 <div className="group-title">{tr("Моды", "Mods")} ({installedMods.length})</div>
                 {instance.loader !== "vanilla" && installedMods.length > 0 && (
                   <button
@@ -313,10 +405,11 @@ export function ModrinthModal({ instance, onClose, onNotify }: Props) {
                       try {
                         const count = await api.updateInstMods(instance.id);
                         await loadInstalled();
+                        await loadSnapshots();
                         onNotify(
                           count > 0
-                            ? tr(`Обновлено модов: ${count}`, `Updated mods: ${count}`)
-                            : tr("Все моды уже актуальной версии", "All mods are up to date")
+                            ? tr(`Обновлено модов: ${count} (снапшот создан)`, `Updated mods: ${count} (snapshot saved)`)
+                            : tr("Все моды уже актуальной версии (снапшот создан)", "All mods are up to date (snapshot saved)")
                         );
                       } catch (e) {
                         onNotify(String(e), true);

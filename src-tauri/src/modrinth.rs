@@ -446,7 +446,10 @@ pub async fn install_modrinth_modpack(
         return Err(LauncherError::Message("Установка сборки отменена".to_string()));
     }
     if let Some(a) = app {
-        let _ = a.emit("modpack-install-log", "Получение информации о сборке...");
+        let _ = a.emit(
+            "modpack-install-log",
+            crate::i18n::localize("Получение информации о сборке..."),
+        );
     }
     let url = format!("https://api.modrinth.com/v2/project/{project_id}/version");
     let resp = http_client().get(url).send().await?;
@@ -473,7 +476,7 @@ pub async fn install_modrinth_modpack(
     if let Some(a) = app {
         let _ = a.emit(
             "modpack-install-log",
-            format!("Скачивание архива {}...", file.filename),
+            crate::i18n::localize(&format!("Скачивание архива {}...", file.filename)),
         );
     }
 

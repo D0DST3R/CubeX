@@ -78,6 +78,8 @@ pub struct UpdateInstanceRequest {
     #[serde(default)]
     pub cover: Option<String>,
     #[serde(default)]
+    pub mc_version: Option<String>,
+    #[serde(default)]
     pub loader: Option<ModLoader>,
     #[serde(default)]
     pub loader_version: Option<String>,
@@ -272,6 +274,15 @@ pub fn update_instance(req: UpdateInstanceRequest) -> AppResult<Instance> {
     if req.cover.is_some() {
         inst.cover = req.cover.filter(|c| !c.trim().is_empty());
     }
+    if let Some(next_mc) = req.mc_version.filter(|s| !s.trim().is_empty()) {
+        if !crate::mojang::is_safe_segment(&next_mc) {
+            return Err(LauncherError::Message("Некорректная версия Minecraft".to_string()));
+        }
+        if inst.mc_version != next_mc {
+            inst.mc_version = next_mc;
+            inst.ready = false;
+        }
+    }
     if let Some(next_loader) = req.loader {
         let next_lv = req.loader_version.filter(|s| !s.trim().is_empty());
         if inst.loader != next_loader || inst.loader_version != next_lv {
@@ -386,7 +397,11 @@ pub fn read_instance_log(id: &str) -> AppResult<String> {
     if mc_log.exists() {
         return Ok(fs::read_to_string(mc_log)?);
     }
-    Ok("Лог для этой сборки пока пуст. Запустите сборку, чтобы увидеть журнал работы.".to_string())
+    Ok(crate::i18n::tr(
+        "Лог для этой сборки пока пуст. Запустите сборку, чтобы увидеть журнал работы.",
+        "The log for this instance is empty. Launch the instance to see its output.",
+    )
+    .to_string())
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -1330,4 +1345,189 @@ pub async fn import_instance_curseforge_zip(
 
     emit_step(format!("Сборка «{}» полностью готова.", inst.name));
     Ok(inst)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceSnapshot {
+    pub id: String,
+    pub label: String,
+    pub created_at: String,
+    pub mod_count: usize,
+    pub size_mb: u64,
+}
+
+fn snapshots_root(inst: &Instance) -> PathBuf {
+    inst.path.join(".cubex_snapshots")
+}
+
+fn copy_dir_sized(src: &Path, dst: &Path) -> AppResult<u64> {
+    let mut total = 0u64;
+    if !src.is_dir() {
+        return Ok(0);
+    }
+    fs::create_dir_all(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        let p = entry.path();
+        let target = dst.join(entry.file_name());
+        if p.is_dir() {
+            total += copy_dir_sized(&p, &target)?;
+        } else if p.is_file() {
+            if let Ok(m) = entry.metadata() {
+                total += m.len();
+            }
+            let _ = fs::copy(&p, &target);
+        }
+    }
+    Ok(total)
+}
+
+pub fn create_instance_snapshot(id: &str, label: Option<String>) -> AppResult<InstanceSnapshot> {
+    let inst = get_instance(id)?;
+    let snap_id = chrono::Utc::now().format("%Y%m%d_%H%M%S").to_string();
+    let dir = snapshots_root(&inst).join(&snap_id);
+    fs::create_dir_all(&dir)?;
+
+    let mut total_bytes = 0u64;
+    let mut mod_count = 0usize;
+    let src_mods = inst.path.join("mods");
+    if src_mods.is_dir() {
+        let dst_mods = dir.join("mods");
+        fs::create_dir_all(&dst_mods)?;
+        for entry in fs::read_dir(&src_mods)? {
+            let entry = entry?;
+            let p = entry.path();
+            if p.is_file() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".jar") || name.ends_with(".jar.disabled") {
+                    if let Ok(m) = entry.metadata() {
+                        total_bytes += m.len();
+                    }
+                    let _ = fs::copy(&p, dst_mods.join(entry.file_name()));
+                    mod_count += 1;
+                }
+            }
+        }
+    }
+
+    let src_cfg = inst.path.join("config");
+    if src_cfg.is_dir() {
+        total_bytes += copy_dir_sized(&src_cfg, &dir.join("config"))?;
+    }
+
+    let snap = InstanceSnapshot {
+        id: snap_id,
+        label: label.unwrap_or_else(|| {
+            crate::i18n::tr("Снапшот перед обновлением модов", "Pre-update mod snapshot")
+                .to_string()
+        }),
+        created_at: chrono::Utc::now().to_rfc3339(),
+        mod_count,
+        size_mb: (total_bytes / (1024 * 1024)).max(if total_bytes > 0 { 1 } else { 0 }),
+    };
+
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_string_pretty(&snap)?,
+    )?;
+
+    // Keep last 8 snapshots to avoid bloating disk
+    if let Ok(mut list) = list_instance_snapshots(id) {
+        if list.len() > 8 {
+            for old in list.drain(8..) {
+                let _ = fs::remove_dir_all(snapshots_root(&inst).join(&old.id));
+            }
+        }
+    }
+
+    Ok(snap)
+}
+
+pub fn list_instance_snapshots(id: &str) -> AppResult<Vec<InstanceSnapshot>> {
+    let inst = get_instance(id)?;
+    let root = snapshots_root(&inst);
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let manifest = entry.path().join("manifest.json");
+        if let Ok(raw) = fs::read_to_string(manifest) {
+            if let Ok(snap) = serde_json::from_str::<InstanceSnapshot>(&raw) {
+                out.push(snap);
+            }
+        }
+    }
+    out.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    Ok(out)
+}
+
+pub fn restore_instance_snapshot(id: &str, snapshot_id: &str) -> AppResult<InstanceSnapshot> {
+    if !crate::mojang::is_safe_segment(snapshot_id) {
+        return Err(LauncherError::Message(
+            crate::i18n::tr("Некорректный ID снапшота", "Invalid snapshot ID").to_string(),
+        ));
+    }
+    let inst = get_instance(id)?;
+    let dir = snapshots_root(&inst).join(snapshot_id);
+    if !dir.is_dir() {
+        return Err(LauncherError::Message(
+            crate::i18n::tr("Снапшот не найден", "Snapshot not found").to_string(),
+        ));
+    }
+    let snap: InstanceSnapshot = serde_json::from_str(&fs::read_to_string(dir.join("manifest.json"))?)?;
+
+    let target_mods = inst.path.join("mods");
+    if target_mods.is_dir() {
+        for entry in fs::read_dir(&target_mods)? {
+            let entry = entry?;
+            let p = entry.path();
+            if p.is_file() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.ends_with(".jar") || name.ends_with(".jar.disabled") {
+                    let _ = fs::remove_file(&p);
+                }
+            }
+        }
+    } else {
+        fs::create_dir_all(&target_mods)?;
+    }
+
+    let snap_mods = dir.join("mods");
+    if snap_mods.is_dir() {
+        for entry in fs::read_dir(&snap_mods)? {
+            let entry = entry?;
+            if entry.path().is_file() {
+                let _ = fs::copy(entry.path(), target_mods.join(entry.file_name()));
+            }
+        }
+    }
+
+    let snap_cfg = dir.join("config");
+    if snap_cfg.is_dir() {
+        let target_cfg = inst.path.join("config");
+        let _ = fs::remove_dir_all(&target_cfg);
+        copy_dir_sized(&snap_cfg, &target_cfg)?;
+    }
+
+    Ok(snap)
+}
+
+pub fn delete_instance_snapshot(id: &str, snapshot_id: &str) -> AppResult<()> {
+    if !crate::mojang::is_safe_segment(snapshot_id) {
+        return Err(LauncherError::Message(
+            crate::i18n::tr("Некорректный ID снапшота", "Invalid snapshot ID").to_string(),
+        ));
+    }
+    let inst = get_instance(id)?;
+    let dir = snapshots_root(&inst).join(snapshot_id);
+    if dir.is_dir() {
+        fs::remove_dir_all(dir)?;
+    }
+    Ok(())
 }

@@ -14,8 +14,8 @@
 
 Grab the latest release for your OS from the [GitHub Releases](https://github.com/D0DST3R/CubeX/releases/latest) page:
 
-- **Windows (NSIS, recommended)**: `CubeX_0.4.1_x64-setup.exe`
-- **Windows (MSI)**: `CubeX_0.4.1_x64_en-US.msi`
+- **Windows (NSIS, recommended)**: `CubeX_0.4.2_x64-setup.exe`
+- **Windows (MSI)**: `CubeX_0.4.2_x64_en-US.msi`
 - **Windows (Winget)**:
   ```powershell
   winget install D0DST3R.CubeX
@@ -64,7 +64,7 @@ CubeX automatically checks GitHub Releases for new versions on startup.
 - Choose a global **`options.txt`** preset once (language, graphics, render distance, FOV, audio, controls) and apply it automatically, or override settings per instance.
 - Parallel 8-thread downloads with live logs and instant **Cancel Download** cleanup.
 - Custom card backgrounds (built-in presets, user-uploaded PNG/JPG/WebP converted to WebP, and delete support for custom covers). Modpacks installed from the catalog keep their cover image automatically.
-- **World Backups** (`.zip`), **Screenshots** gallery, **Playtime Tracking**, **Clone**, **Verify & Repair Files**, and **`.mrpack` / CurseForge `.zip` Import & Export**.
+- **World Backups** (`.zip`), **Instance Snapshots & 1-Click Rollback** (auto-saved before updating mods), **Screenshots** gallery, **Playtime Tracking**, **Clone**, **Verify & Repair Files**, and **`.mrpack` / CurseForge `.zip` Import & Export**.
 - **Live Game Logs & Crash Log Analyzer**: Inspect real-time stdout/stderr logs and get automatic crash cause hints when Minecraft exits with an error.
 
 ### Discover Catalog (Modrinth & CurseForge)
@@ -77,7 +77,7 @@ CubeX automatically checks GitHub Releases for new versions on startup.
 - Mandatory EULA toggle before creating a server and automatic port conflict detection.
 - **Native Process Container**: Limits CPU threads and reserves allocated RAM on the host (Windows Job Object, Unix `taskset` and signals on Linux/macOS) while letting Minecraft use only what it needs.
 - **Live Console**: ANSI color support (chat in white, info in green, warnings in yellow, errors in red), command autocomplete, and quick **Kick** / **Ban** buttons for online players.
-- **Monitoring**: Real-time CPU, RAM, and disk usage graphs plus uptime counter.
+- **Monitoring & Lag Inspector**: Real-time CPU, RAM, and disk usage graphs, uptime counter, and a world lag inspector scanning heavy `.mca` regions and TPS/overload warnings with `/tp` coordinates.
 - **Resources & JVM Presets**: Edit RAM, CPU threads, disk quota, and switch between Standard (G1GC), Aikar's Flags (Paper/Purpur), Minimal, or custom JVM arguments.
 - **Plugins & Mods Manager**: Automatically switches between Plugins (Paper/Purpur) and Mods (Fabric/Forge/NeoForge) with Modrinth and CurseForge search.
 - **Visual `server.properties` Editor & Built-in File Manager**: Edit configs, browse folders, create/delete files, and hide internal reserve files automatically.
@@ -97,7 +97,7 @@ CubeX automatically checks GitHub Releases for new versions on startup.
 
 ## Quick Start
 
-1. Download and run the installer for your OS (`CubeX_0.4.1_x64-setup.exe`, `.AppImage`/`.deb`, or `.dmg`) from [Releases](https://github.com/D0DST3R/CubeX/releases/latest).
+1. Download and run the installer for your OS (`CubeX_0.4.2_x64-setup.exe`, `.AppImage`/`.deb`, or `.dmg`) from [Releases](https://github.com/D0DST3R/CubeX/releases/latest).
 2. Sign in with your **Microsoft account** or add an **Offline account** in the **Accounts** tab.
 3. Configure your default RAM and `options.txt` settings once in **Settings**.
 4. Open **Instances -> Create Instance** (or grab a ready modpack from **Discover -> Modpacks**) and press **Play**.

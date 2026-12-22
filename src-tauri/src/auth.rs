@@ -483,6 +483,12 @@ pub async fn ensure_valid_mc_account(account: Account) -> AppResult<Account> {
     }
 
     let client = http_client();
+    let has_token = account
+        .access_token
+        .as_deref()
+        .map(|t| !t.is_empty())
+        .unwrap_or(false);
+
     if let Some(ref token) = account.access_token {
         if !token.is_empty() {
             let check = client
@@ -491,21 +497,29 @@ pub async fn ensure_valid_mc_account(account: Account) -> AppResult<Account> {
                 .timeout(std::time::Duration::from_secs(6))
                 .send()
                 .await;
-            if let Ok(resp) = check {
-                if resp.status().is_success() {
+            match check {
+                Ok(resp) if resp.status().is_success() => return Ok(account),
+                Ok(resp) if resp.status().as_u16() == 401 => {
+                    // Token genuinely expired; proceed to refresh below.
+                }
+                _ => {
+                    // Network error / timeout / temporary 5xx: do not block launch.
                     return Ok(account);
                 }
             }
         }
     }
 
-    let refresh_tok = account.refresh_token.clone().ok_or_else(|| {
-        LauncherError::Message(
+    let Some(refresh_tok) = account.refresh_token.clone() else {
+        if has_token {
+            return Ok(account);
+        }
+        return Err(LauncherError::Message(
             "Сессия Microsoft истекла. Перезайдите в аккаунт Microsoft.".to_string(),
-        )
-    })?;
+        ));
+    };
 
-    let ms_resp: MsTokenResp = client
+    let ms_send = client
         .post("https://login.live.com/oauth20_token.srf")
         .form(&[
             ("client_id", BUILTIN_MS_CLIENT_ID),
@@ -516,9 +530,17 @@ pub async fn ensure_valid_mc_account(account: Account) -> AppResult<Account> {
         ])
         .timeout(std::time::Duration::from_secs(12))
         .send()
-        .await?
-        .json()
-        .await?;
+        .await;
+
+    let ms_resp: MsTokenResp = match ms_send {
+        Ok(r) => match r.json().await {
+            Ok(parsed) => parsed,
+            Err(_) if has_token => return Ok(account),
+            Err(e) => return Err(e.into()),
+        },
+        Err(_) if has_token => return Ok(account),
+        Err(e) => return Err(e.into()),
+    };
 
     if ms_resp.error.is_some() {
         return Err(LauncherError::Message(
@@ -533,10 +555,15 @@ pub async fn ensure_valid_mc_account(account: Account) -> AppResult<Account> {
     })?;
 
     let new_refresh = ms_resp.refresh_token.or(Some(refresh_tok));
-    let mut refreshed = exchange_ms_token_to_mc(&ms_access, new_refresh, false).await?;
-    refreshed.id = account.id.clone();
-    let _ = save_ms_account(refreshed.clone());
-    Ok(refreshed)
+    match exchange_ms_token_to_mc(&ms_access, new_refresh, false).await {
+        Ok(mut refreshed) => {
+            refreshed.id = account.id.clone();
+            let _ = save_ms_account(refreshed.clone());
+            Ok(refreshed)
+        }
+        Err(_) if has_token => Ok(account),
+        Err(e) => Err(e),
+    }
 }
 
 pub async fn upload_minecraft_skin(

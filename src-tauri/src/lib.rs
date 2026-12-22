@@ -29,13 +29,14 @@ use config::{
 };
 use error::AppResult;
 use instances::{
-    clone_instance, create_instance, create_instance_world_backup, delete_instance,
-    delete_instance_backup, delete_instance_screenshot, delete_instance_world,
-    export_instance_mrpack, get_instance, import_instance_curseforge_zip, import_instance_mrpack,
-    list_instance_backups, list_instance_screenshots, list_instance_worlds, list_instances,
-    read_instance_log, restore_instance_backup, save_instance, update_instance,
-    CreateInstanceRequest, Instance, InstanceBackupEntry, ModLoader, ScreenshotEntry,
-    UpdateInstanceRequest,
+    clone_instance, create_instance, create_instance_snapshot, create_instance_world_backup,
+    delete_instance, delete_instance_backup, delete_instance_screenshot, delete_instance_snapshot,
+    delete_instance_world, export_instance_mrpack, get_instance, import_instance_curseforge_zip,
+    import_instance_mrpack, list_instance_backups, list_instance_screenshots,
+    list_instance_snapshots, list_instance_worlds, list_instances, read_instance_log,
+    restore_instance_backup, restore_instance_snapshot, save_instance, update_instance,
+    CreateInstanceRequest, Instance, InstanceBackupEntry, InstanceSnapshot, ModLoader,
+    ScreenshotEntry, UpdateInstanceRequest,
 };
 use java::{detect_java_installations, JavaInstallation};
 use launch::RunningState;
@@ -62,7 +63,7 @@ use server_props::ServerProperties;
 use servers::{
     change_server_core, copy_local_file_to_server_content, create_server, create_server_backup,
     delete_server, delete_server_backup, fetch_server_core_versions, fetch_supported_mc_for_core,
-    get_free_disk_gb_for_path,
+    get_free_disk_gb_for_path, inspect_server_lag, ServerLagReport,
     get_server, get_server_logs, get_server_metrics, get_server_properties, get_system_specs,
     install_server_content, list_server_backups, list_server_content, list_servers,
     prepare_server_core, remove_server_content, restore_server_backup, save_server_properties,
@@ -111,9 +112,20 @@ fn get_system_memory() -> u32 {
     get_system_memory_mb()
 }
 
+struct TrayMenuState {
+    show: tauri::menu::MenuItem<tauri::Wry>,
+    hide: tauri::menu::MenuItem<tauri::Wry>,
+    quit: tauri::menu::MenuItem<tauri::Wry>,
+}
+
 #[tauri::command]
-fn set_ui_lang(lang: String) {
+fn set_ui_lang(app: AppHandle, lang: String) {
     i18n::set_lang(Some(&lang));
+    if let Some(st) = app.try_state::<TrayMenuState>() {
+        let _ = st.show.set_text(i18n::tr("Открыть CubeX", "Open CubeX"));
+        let _ = st.hide.set_text(i18n::tr("Свернуть", "Minimize"));
+        let _ = st.quit.set_text(i18n::tr("Выход", "Exit"));
+    }
 }
 
 #[tauri::command]
@@ -126,7 +138,7 @@ fn update_config(app: AppHandle, cfg: LauncherConfig) -> AppResult<LauncherConfi
     save_config(&cfg)?;
     let d_state = app.state::<discord::DiscordState>();
     if cfg.discord_rpc {
-        discord::update_presence(&d_state, true, "В меню лаунчера", "CubeX Launcher");
+        discord::update_presence(&d_state, true, i18n::tr("В меню лаунчера", "In launcher menu"), "CubeX Launcher");
     } else {
         discord::clear_presence(&d_state);
     }
@@ -143,7 +155,7 @@ fn import_profile(app: AppHandle, src_path: String) -> AppResult<LauncherConfig>
     let cfg = import_launcher_profile(std::path::Path::new(&src_path))?;
     let d_state = app.state::<discord::DiscordState>();
     if cfg.discord_rpc {
-        discord::update_presence(&d_state, true, "В меню лаунчера", "CubeX Launcher");
+        discord::update_presence(&d_state, true, i18n::tr("В меню лаунчера", "In launcher menu"), "CubeX Launcher");
     } else {
         discord::clear_presence(&d_state);
     }
@@ -296,7 +308,7 @@ async fn ms_live_login(app: AppHandle) -> AppResult<()> {
 
         let webview_dir = config::default_data_dir().join("ms_webview");
         let built = WebviewWindowBuilder::new(&app_for_main, "ms-login", WebviewUrl::External(url))
-            .title("Вход в Microsoft - CubeX")
+            .title(i18n::tr("Вход в Microsoft - CubeX", "Microsoft Sign-In - CubeX"))
             .inner_size(480.0, 680.0)
             .center()
             .data_directory(webview_dir)
@@ -370,7 +382,7 @@ async fn ms_live_login(app: AppHandle) -> AppResult<()> {
                             MsAuthFinishedEvent {
                                 ok: false,
                                 store: None,
-                                error: Some(err_desc.unwrap_or_else(|| "Вход отменён".to_string())),
+                                error: Some(err_desc.unwrap_or_else(|| i18n::tr("Вход отменён", "Sign-in cancelled").to_string())),
                             },
                         );
                     }
@@ -393,7 +405,7 @@ async fn ms_live_login(app: AppHandle) -> AppResult<()> {
                                 MsAuthFinishedEvent {
                                     ok: false,
                                     store: None,
-                                    error: Some("Вход отменён".to_string()),
+                                    error: Some(i18n::tr("Вход отменён", "Sign-in cancelled").to_string()),
                                 },
                             );
                         }
@@ -464,7 +476,33 @@ fn import_local_server_content(
 
 #[tauri::command]
 async fn update_inst_mods(instance_id: String) -> AppResult<u32> {
+    let _ = create_instance_snapshot(&instance_id, None);
     update_instance_mods(&instance_id).await
+}
+
+#[tauri::command]
+fn list_inst_snapshots(id: String) -> AppResult<Vec<InstanceSnapshot>> {
+    list_instance_snapshots(&id)
+}
+
+#[tauri::command]
+fn create_inst_snapshot(id: String, label: Option<String>) -> AppResult<InstanceSnapshot> {
+    create_instance_snapshot(&id, label)
+}
+
+#[tauri::command]
+fn restore_inst_snapshot(id: String, snapshot_id: String) -> AppResult<InstanceSnapshot> {
+    restore_instance_snapshot(&id, &snapshot_id)
+}
+
+#[tauri::command]
+fn delete_inst_snapshot(id: String, snapshot_id: String) -> AppResult<()> {
+    delete_instance_snapshot(&id, &snapshot_id)
+}
+
+#[tauri::command]
+fn server_inspect_lag(app: AppHandle, id: String) -> AppResult<ServerLagReport> {
+    inspect_server_lag(&app, &id)
 }
 
 #[tauri::command]
@@ -1104,9 +1142,14 @@ pub fn run() {
             use tauri::menu::{MenuBuilder, MenuItemBuilder};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-            let show_item = MenuItemBuilder::with_id("show", "Открыть CubeX").build(app)?;
-            let hide_item = MenuItemBuilder::with_id("hide", "Свернуть").build(app)?;
-            let quit_item = MenuItemBuilder::with_id("quit", "Выход").build(app)?;
+            let show_item = MenuItemBuilder::with_id("show", i18n::tr("Открыть CubeX", "Open CubeX")).build(app)?;
+            let hide_item = MenuItemBuilder::with_id("hide", i18n::tr("Свернуть", "Minimize")).build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", i18n::tr("Выход", "Exit")).build(app)?;
+            app.manage(TrayMenuState {
+                show: show_item.clone(),
+                hide: hide_item.clone(),
+                quit: quit_item.clone(),
+            });
             let tray_menu = MenuBuilder::new(app)
                 .items(&[&show_item, &hide_item, &quit_item])
                 .build()?;
@@ -1156,7 +1199,7 @@ pub fn run() {
                 if let Ok(cfg) = load_config() {
                     if cfg.discord_rpc {
                         let d_state = app_handle.state::<discord::DiscordState>();
-                        discord::update_presence(&d_state, true, "В меню лаунчера", "CubeX Launcher");
+                        discord::update_presence(&d_state, true, i18n::tr("В меню лаунчера", "In launcher menu"), "CubeX Launcher");
                     }
                 }
                 preload_all_caches().await;
@@ -1206,6 +1249,11 @@ pub fn run() {
             get_capes,
             equip_cape,
             update_inst_mods,
+            list_inst_snapshots,
+            create_inst_snapshot,
+            restore_inst_snapshot,
+            delete_inst_snapshot,
+            server_inspect_lag,
             update_srv_content,
             import_local_instance_file,
             import_local_server_content,

@@ -205,6 +205,10 @@ export function ServersView({ onNotify }: Props) {
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!name.trim()) {
+      onNotify(tr("Укажите название сервера", "Enter a server name"), true);
+      return;
+    }
     try {
       const safeDiskGb = Math.max(1, Math.min(diskLimitGb, Math.max(1, Math.min(2000, specs.freeDiskGb))));
       const created = await api.createServer({
@@ -380,7 +384,7 @@ export function ServersView({ onNotify }: Props) {
                 </button>
               </div>
 
-              <form className="modal-body" onSubmit={handleCreate}>
+              <form className="modal-body" noValidate onSubmit={handleCreate}>
                 <div className="row-2">
                   <div className="field">
                     <label>{tr("Название сервера", "Server name")}</label>

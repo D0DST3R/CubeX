@@ -163,6 +163,31 @@ export interface InstalledFile {
   disabled?: boolean;
 }
 
+export interface InstanceSnapshot {
+  id: string;
+  label: string;
+  createdAt: string;
+  modCount: number;
+  sizeMb: number;
+}
+
+export interface RegionInfo {
+  dimension: string;
+  filename: string;
+  sizeMb: number;
+  centerX: number;
+  centerZ: number;
+}
+
+export interface ServerLagReport {
+  regionFiles: RegionInfo[];
+  totalWorldMb: number;
+  overloadWarnings: string[];
+  lastTps: string | null;
+  sparkPresent: boolean;
+  recommendations: string[];
+}
+
 export interface ScreenshotEntry {
   filename: string;
   sizeBytes: number;

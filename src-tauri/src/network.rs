@@ -129,7 +129,7 @@ fn default_firewall_config(server_port: u16) -> FirewallConfig {
             target_port: server_port,
             protocol: "TCP/UDP".to_string(),
             open: true,
-            note: "Основной порт сервера".to_string(),
+            note: crate::i18n::tr("Основной порт сервера", "Main server port").to_string(),
         }],
         ip_rules: Vec::new(),
     }
@@ -244,7 +244,7 @@ pub async fn sync_server_firewall(app: &AppHandle, server_id: &str) -> AppResult
                                 &mgr,
                                 &sid,
                                 false,
-                                format!("TCP блок: {} -> :{}", peer.ip(), listen_port),
+                                crate::i18n::localize(&format!("TCP блок: {} -> :{}", peer.ip(), listen_port)),
                             );
                             drop(inbound);
                             continue;
@@ -253,7 +253,7 @@ pub async fn sync_server_firewall(app: &AppHandle, server_id: &str) -> AppResult
                             &mgr,
                             &sid,
                             true,
-                            format!("TCP проброс: {} -> :{} => :{}", peer.ip(), listen_port, target_port),
+                            crate::i18n::localize(&format!("TCP проброс: {} -> :{} => :{}", peer.ip(), listen_port, target_port)),
                         );
                         tokio::spawn(async move {
                             let target: SocketAddr = ([127, 0, 0, 1], target_port).into();
@@ -291,7 +291,7 @@ pub async fn sync_server_firewall(app: &AppHandle, server_id: &str) -> AppResult
                                 &mgr,
                                 &sid,
                                 false,
-                                format!("UDP блок: {} -> :{}", peer.ip(), listen_port),
+                                crate::i18n::localize(&format!("UDP блок: {} -> :{}", peer.ip(), listen_port)),
                             );
                             continue;
                         }
