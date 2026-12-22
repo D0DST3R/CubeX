@@ -25,6 +25,8 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -56,6 +58,25 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Generate release notes
+        id: notes
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PREV_TAG="$(git tag --sort=-v:refname | grep -v "^${TAG}$" | head -n 1 || true)"
+          if [ -f "CHANGELOG.md" ] && awk "/^## ${TAG}/,/^## v/" CHANGELOG.md | grep -q '^- '; then
+            BODY="$(awk "/^## ${TAG}/{flag=1; next} /^## v/{flag=0} flag" CHANGELOG.md)"
+          elif [ -n "$PREV_TAG" ]; then
+            BODY="$(git log --pretty=format:"- %s" "${PREV_TAG}..HEAD")"
+          else
+            BODY="$(git log -n 10 --pretty=format:"- %s")"
+          fi
+          {
+            echo "body<<EOF"
+            echo "$BODY"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Build and upload Tauri release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -63,7 +84,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: "CubeX ${{ github.ref_name }}"
-          releaseBody: "Cross-platform release builds for Windows, Linux, and macOS."
+          releaseBody: ${{ steps.notes.outputs.body }}
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
